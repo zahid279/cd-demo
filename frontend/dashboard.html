@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Learner Dashboard — SkillProof AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="min-h-screen bg-slate-50 flex flex-col">
+  <div id="sp-shell-header"></div>
+  <div class="flex flex-1">
+    <div id="sp-shell-sidebar"></div>
+    <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 id="welcome-heading" class="text-2xl font-extrabold text-slate-900">Welcome back!</h1>
+          <p id="welcome-sub" class="text-sm text-slate-600 mt-0.5"></p>
+        </div>
+        <a href="assessments.html" class="px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-sm">
+          + Take Next Assessment
+        </a>
+      </div>
+
+      <!-- KPI Cards -->
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4" id="kpi-grid"></div>
+
+      <!-- Recommended Next Challenge & Job Roles -->
+      <div class="grid lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 sp-card p-6 space-y-3" id="recommended-challenge-card"></div>
+        <div class="lg:col-span-7 sp-card p-6 space-y-3" id="recommended-roles-card"></div>
+      </div>
+
+      <!-- 3 Required Charts -->
+      <div class="grid lg:grid-cols-3 gap-6">
+        <div class="sp-card p-5 space-y-2">
+          <h2 class="text-sm font-bold text-slate-900">Skill Progress Chart</h2>
+          <div class="h-56"><canvas id="chart-skill-progress"></canvas></div>
+        </div>
+        <div class="sp-card p-5 space-y-2">
+          <h2 class="text-sm font-bold text-slate-900">Skill Distribution Chart</h2>
+          <div class="h-56"><canvas id="chart-skill-dist"></canvas></div>
+        </div>
+        <div class="sp-card p-5 space-y-2">
+          <h2 class="text-sm font-bold text-slate-900">Learning Progress Chart</h2>
+          <div class="h-56"><canvas id="chart-learning-progress"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Recent Activity -->
+      <div class="sp-card p-6 space-y-3">
+        <h2 class="text-base font-bold text-slate-900">Recent Activity</h2>
+        <div id="recent-activity-list" class="divide-y divide-slate-100 text-sm"></div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module">
+    import { ENDPOINTS } from './js/config.js';
+    import { apiRequest, escapeHtml, formatDate, getSkillLevel, levelBadgeClass } from './js/api.js';
+    import { requireAuth } from './js/auth.js';
+    import { renderAppShell } from './js/layout.js';
+
+    const user = requireAuth(['learner']);
+    if (!user) throw new Error('Redirecting');
+    await renderAppShell({ activePage: 'dashboard.html', pageTitle: 'Learner Dashboard' });
+
+    document.getElementById('welcome-heading').textContent = `Welcome, ${user.display_name || user.full_name}`;
+    document.getElementById('welcome-sub').textContent = `Target Role: ${user.interested_role || 'Python Backend Developer'} • Language: ${user.preferred_language === 'kn' ? 'ಕನ್ನಡ (Kannada)' : 'English'}`;
+
+    const data = await apiRequest(
+      ENDPOINTS.learnerDashboard,
+      { method: 'GET' },
+      (state) => {
+        const attempts = state.attempts || [];
+        const uniqueSkills = new Map();
+        attempts.forEach((a) => uniqueSkills.set(a.skill_name, a.overall_score));
+        const scores = Array.from(uniqueSkills.values());
+        const overall = scores.length ? Math.round(scores.reduce((s, n) => s + n, 0) / scores.length) : 0;
+
+        const allTasks = state.roadmap.weeks.flatMap((w) => w.tasks);
+        const doneTasks = allTasks.filter((t) => t.completed).length;
+        const roadmapPct = allTasks.length ? Math.round((doneTasks / allTasks.length) * 100) : 0;
+
+        const completedIds = new Set(attempts.map((a) => a.assessment_id));
+        const nextChallenge = state.assessments.find((a) => !completedIds.has(a.id)) || state.assessments[0];
+
+        const roles = state.jobRoles.map((role) => {
+          const reqs = role.required_skills || [];
+          const met = reqs.filter((r) => (uniqueSkills.get(r.name) || 0) >= r.min_score).length;
+          return {
+            title: role.title,
+            readiness: reqs.length ? Math.round((met / reqs.length) * 100) : 0,
+            matched: met,
+            total: reqs.length,
+          };
+        });
+
+        return {
+          overall_score: overall,
+          overall_level: getSkillLevel(overall, state.thresholds),
+          assessments_completed: attempts.length,
+          skills_demonstrated_count: uniqueSkills.size,
+          roadmap_progress_pct: roadmapPct,
+          credentials_count: state.credentials.filter((c) => c.status === 'valid').length,
+          recommended_challenge: nextChallenge,
+          recommended_roles: roles,
+          recent_activity: attempts
+            .slice()
+            .reverse()
+            .slice(0, 5)
+            .map((a) => ({
+              title: a.assessment_title,
+              skill: a.skill_name,
+              score: a.overall_score,
+              level: a.skill_level,
+              date: a.submitted_at,
+              attempt_id: a.id,
+            })),
+          charts: {
+            skill_progress: {
+              labels: state.scoreHistory.map((h) => h.date),
+              values: state.scoreHistory.map((h) => h.score),
+            },
+            skill_distribution: {
+              labels: Array.from(uniqueSkills.keys()),
+              values: Array.from(uniqueSkills.values()),
+            },
+            learning_progress: {
+              labels: state.roadmap.weeks.map((w) => `Week ${w.week_number}`),
+              values: state.roadmap.weeks.map((w) => {
+                const t = w.tasks.length || 1;
+                return Math.round((w.tasks.filter((x) => x.completed).length / t) * 100);
+              }),
+            },
+          },
+        };
+      }
+    );
+
+    document.getElementById('kpi-grid').innerHTML = [
+      { label: 'Overall Skill Score', value: `${data.overall_score}/100`, sub: data.overall_level || getSkillLevel(data.overall_score) },
+      { label: 'Assessments Done', value: data.assessments_completed, sub: 'Practical attempts' },
+      { label: 'Skills Demonstrated', value: data.skills_demonstrated_count, sub: 'Evidence-backed' },
+      { label: 'Roadmap Progress', value: `${data.roadmap_progress_pct}%`, sub: 'Weekly milestones' },
+      { label: 'Credentials Earned', value: data.credentials_count, sub: 'Cryptographically signed' },
+    ]
+      .map(
+        (k) => `<div class="sp-card p-4">
+          <div class="text-xs font-medium text-slate-500">${k.label}</div>
+          <div class="text-2xl font-extrabold text-slate-900 mt-1">${escapeHtml(k.value)}</div>
+          <div class="text-[11px] text-indigo-600 font-semibold mt-0.5">${escapeHtml(k.sub)}</div>
+        </div>`
+      )
+      .join('');
+
+    const rec = data.recommended_challenge;
+    document.getElementById('recommended-challenge-card').innerHTML = rec
+      ? `<div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Recommended Next Challenge</div>
+         <h2 class="text-lg font-bold text-slate-900">${escapeHtml(rec.title)}</h2>
+         <p class="text-xs text-slate-600">${escapeHtml(rec.skill_name)} • Difficulty: <strong>${escapeHtml(rec.difficulty)}</strong> • Est: ${escapeHtml(rec.time_estimate)}</p>
+         <a href="assessments.html?id=${encodeURIComponent(rec.id)}" class="inline-block mt-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600">Launch Challenge →</a>`
+      : '<p class="text-xs text-slate-500">No challenge available.</p>';
+
+    document.getElementById('recommended-roles-card').innerHTML = `
+      <div class="flex items-center justify-between">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-700">Recommended Job Roles (Sample Benchmarks)</div>
+        <a href="jobs.html" class="text-xs font-semibold text-indigo-600 hover:underline">Explore All →</a>
+      </div>
+      <div class="space-y-2.5">
+        ${(data.recommended_roles || [])
+          .map(
+            (r) => `<div class="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-bold text-slate-900">${escapeHtml(r.title)}</div>
+                <div class="text-xs text-slate-500">${r.matched}/${r.total} required skills matched</div>
+              </div>
+              <div class="text-right">
+                <div class="text-sm font-extrabold text-indigo-600">${r.readiness}%</div>
+                <div class="text-[11px] text-slate-500">Readiness</div>
+              </div>
+            </div>`
+          )
+          .join('')}
+      </div>
+    `;
+
+    document.getElementById('recent-activity-list').innerHTML =
+      (data.recent_activity || [])
+        .map(
+          (act) => `<div class="py-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-semibold text-slate-900">${escapeHtml(act.title)}</div>
+              <div class="text-xs text-slate-500">${escapeHtml(act.skill)} • ${formatDate(act.date)}</div>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="px-2.5 py-0.5 rounded-full border text-xs font-semibold ${levelBadgeClass(act.level)}">${act.score}/100 (${escapeHtml(act.level)})</span>
+              <a href="assessment-result.html?attempt=${encodeURIComponent(act.attempt_id)}" class="text-xs font-semibold text-indigo-600 hover:underline">Result →</a>
+            </div>
+          </div>`
+        )
+        .join('') || '<p class="py-3 text-xs text-slate-500">No assessment activity yet.</p>';
+
+    // Render 3 Chart.js visualizations
+    const sp = data.charts.skill_progress;
+    new Chart(document.getElementById('chart-skill-progress'), {
+      type: 'line',
+      data: {
+        labels: sp.labels,
+        datasets: [{ label: 'Score', data: sp.values, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.12)', fill: true, tension: 0.3 }],
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } },
+    });
+
+    const sd = data.charts.skill_distribution;
+    new Chart(document.getElementById('chart-skill-dist'), {
+      type: 'radar',
+      data: {
+        labels: sd.labels.length ? sd.labels : ['No Skills Yet'],
+        datasets: [{ label: 'Skill Level', data: sd.values.length ? sd.values : [0], backgroundColor: 'rgba(16,185,129,0.18)', borderColor: '#10b981' }],
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { r: { min: 0, max: 100 } } },
+    });
+
+    const lp = data.charts.learning_progress;
+    new Chart(document.getElementById('chart-learning-progress'), {
+      type: 'bar',
+      data: {
+        labels: lp.labels,
+        datasets: [{ label: 'Week Completion %', data: lp.values, backgroundColor: '#6366f1', borderRadius: 6 }],
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } },
+    });
+  </script>
+</body>
+</html>
