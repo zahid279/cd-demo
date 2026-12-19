@@ -1,9 +1,10 @@
 /**
  * SkillProof AI — Authentication, Session & Role-Based Access Control (RBAC)
+ * Backed by Django HTTP-only JWT cookies + CSRF protection (no tokens in localStorage).
  */
 
 import { ENDPOINTS, STORAGE_KEYS } from './config.js';
-import { apiRequest } from './api.js';
+import { apiRequest, clearCsrfToken, getBackendStatus, setCsrfToken } from './api.js';
 import { DEMO_USERS, loadDemoState, saveDemoState } from './demo-data.js';
 import { setPreferredLanguage } from './i18n.js';
 
@@ -16,23 +17,27 @@ export function getCurrentUser() {
   }
 }
 
-export function setCurrentUser(user, tokens = null) {
+export function setCurrentUser(user) {
   if (user) {
-    localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
-    if (user.preferred_language) {
-      setPreferredLanguage(user.preferred_language);
+    // Never persist token fields in localStorage
+    const { access, refresh, ...safeUser } = user;
+    const normalized = {
+      ...safeUser,
+      full_name: safeUser.full_name || safeUser.display_name || safeUser.email?.split('@')[0] || 'User',
+      display_name: safeUser.display_name || safeUser.full_name || safeUser.email?.split('@')[0] || 'User',
+    };
+    localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(normalized));
+    if (normalized.preferred_language) {
+      setPreferredLanguage(normalized.preferred_language);
     }
   } else {
     localStorage.removeItem(STORAGE_KEYS.USER);
   }
-  if (tokens?.access) localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, tokens.access);
-  if (tokens?.refresh) localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, tokens.refresh);
 }
 
 export function clearSession() {
   localStorage.removeItem(STORAGE_KEYS.USER);
-  localStorage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
-  localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
+  clearCsrfToken();
 }
 
 export function getDashboardUrlForRole(role, onboardingCompleted = true) {
@@ -55,12 +60,41 @@ export function requireAuth(allowedRoles = null) {
   return user;
 }
 
+export async function syncSessionUser() {
+  if (getBackendStatus() === false) return getCurrentUser();
+  try {
+    const me = await apiRequest(ENDPOINTS.me, { method: 'GET' });
+    if (me?.id) {
+      const merged = { ...(getCurrentUser() || {}), ...me };
+      setCurrentUser(merged);
+      return merged;
+    }
+  } catch (err) {
+    if (err.status === 401) {
+      clearSession();
+      return null;
+    }
+  }
+  return getCurrentUser();
+}
+
 export async function registerUser(payload) {
+  const apiBody = {
+    email: payload.email.trim().toLowerCase(),
+    password: payload.password,
+    role: payload.role === 'recruiter' ? 'recruiter' : 'learner',
+    display_name: (payload.full_name || payload.display_name || '').trim(),
+    preferred_language: payload.preferred_language || 'en',
+  };
+  if (apiBody.role === 'recruiter' && payload.company_name) {
+    apiBody.company_name = payload.company_name;
+  }
+
   const res = await apiRequest(
     ENDPOINTS.register,
-    { method: 'POST', body: payload },
+    { method: 'POST', body: apiBody, skipAuthRefresh: true },
     (state) => {
-      const email = payload.email.trim().toLowerCase();
+      const email = apiBody.email;
       const exists =
         Object.values(DEMO_USERS).some((u) => u.email.toLowerCase() === email) ||
         state.adminUsers.some((u) => u.email.toLowerCase() === email);
@@ -71,23 +105,17 @@ export async function registerUser(payload) {
       }
       const newUser = {
         id: `usr-${Date.now()}`,
-        full_name: payload.full_name.trim(),
-        display_name: payload.full_name.trim(),
+        full_name: apiBody.display_name,
+        display_name: apiBody.display_name,
         email,
-        role: payload.role === 'recruiter' ? 'recruiter' : 'learner',
-        onboarding_completed: payload.role === 'recruiter',
-        preferred_language: 'en',
+        role: apiBody.role,
+        onboarding_completed: apiBody.role === 'recruiter',
+        preferred_language: apiBody.preferred_language,
         interested_role: 'Python Backend Developer',
         self_declared_skills: [],
         known_languages: [],
-        privacy: {
-          is_public: true,
-          share_with_recruiters: true,
-          show_projects: true,
-          show_assessments: true,
-          show_credentials: true,
-        },
-        notifications: { assessment_results: true, roadmap_reminders: true, recruiter_views: true },
+        is_demo: true,
+        profile_visibility: 'public',
       };
       state.adminUsers.push({
         id: newUser.id,
@@ -98,24 +126,29 @@ export async function registerUser(payload) {
         assessments: 0,
       });
       saveDemoState(state);
-      return { user: newUser, access: `demo-token-${newUser.role}` };
+      return { user: newUser, _demo: true };
     }
   );
-  setCurrentUser(res.user, res);
-  return res;
+
+  if (res.csrfToken) setCsrfToken(res.csrfToken);
+  const userObj = {
+    ...res.user,
+    onboarding_completed: res.user.role === 'learner' ? false : true,
+  };
+  setCurrentUser(userObj);
+  return { ...res, user: userObj };
 }
 
-export async function loginUser({ email, password, remember_me = true }) {
+export async function loginUser({ email, password }) {
+  const cleanEmail = email.trim().toLowerCase();
   const res = await apiRequest(
     ENDPOINTS.login,
-    { method: 'POST', body: { email, password, remember_me } },
+    { method: 'POST', body: { email: cleanEmail, password }, skipAuthRefresh: true },
     () => {
-      const cleanEmail = email.trim().toLowerCase();
       const matched = Object.values(DEMO_USERS).find((u) => u.email.toLowerCase() === cleanEmail);
       if (matched) {
-        return { user: structuredClone(matched), access: `demo-token-${matched.role}` };
+        return { user: structuredClone(matched), _demo: true };
       }
-      // Allow any email in Demo Mode if it isn't empty and password >= 6 chars
       const state = loadDemoState();
       const registered = state.adminUsers.find((u) => u.email.toLowerCase() === cleanEmail);
       if (registered) {
@@ -128,31 +161,34 @@ export async function loginUser({ email, password, remember_me = true }) {
             role: registered.role,
             onboarding_completed: true,
             preferred_language: 'en',
+            is_demo: true,
           },
-          access: `demo-token-${registered.role}`,
+          _demo: true,
         };
       }
-      const err = new Error('Invalid email or password (in Demo Mode, use a Demo Preset or register a new account).');
+      const err = new Error('Invalid email or password.');
       err.status = 401;
       throw err;
     }
   );
-  setCurrentUser(res.user, res);
-  return res;
+
+  if (res.csrfToken) setCsrfToken(res.csrfToken);
+  const userObj = { ...res.user, onboarding_completed: res.user.onboarding_completed ?? true };
+  setCurrentUser(userObj);
+  return { ...res, user: userObj };
 }
 
 export function loginAsDemoRole(role) {
   const user = structuredClone(DEMO_USERS[role] || DEMO_USERS.learner);
-  setCurrentUser(user, { access: `demo-token-${user.role}` });
+  setCurrentUser(user);
   return user;
 }
 
 export async function logoutUser() {
-  const refresh = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
   try {
-    await apiRequest(ENDPOINTS.logout, { method: 'POST', body: { refresh } }, () => ({ ok: true }));
+    await apiRequest(ENDPOINTS.logout, { method: 'POST', body: {}, skipAuthRefresh: true }, () => ({ ok: true }));
   } catch {
-    // Always clear local session on logout
+    // Always clear local user metadata on logout
   }
   clearSession();
   window.location.href = 'login.html';

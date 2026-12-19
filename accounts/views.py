@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .serializers import LoginSerializer, RegisterSerializer, UserSummarySerializer
+from .serializers import ChangePasswordSerializer, LoginSerializer, RegisterSerializer, UserSummarySerializer
 from .services import (
     clear_auth_cookies,
     issue_jwt_pair,
@@ -132,3 +132,30 @@ class MeView(APIView):
     @extend_schema(responses={200: UserSummarySerializer})
     def get(self, request):
         return Response(UserSummarySerializer(request.user).data)
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        if not user.check_password(serializer.validated_data["current_password"]):
+            return Response(
+                {
+                    "error": "Validation Error",
+                    "detail": "Current password is incorrect.",
+                    "fields": {"current_password": ["Current password is incorrect."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        log_audit_event(
+            user=user,
+            action="user.password_changed",
+            relevant_object=f"User:{user.id}",
+            request=request,
+        )
+        return Response({"message": "Password updated successfully."})

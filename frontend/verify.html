@@ -13,37 +13,31 @@
 
   <main class="flex-1 max-w-3xl w-full mx-auto px-4 py-10 space-y-6">
     <div class="text-center space-y-2">
-      <span class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">Public Cryptographic Verifier</span>
+      <span class="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">Public Ed25519 Cryptographic Verifier</span>
       <h1 class="text-3xl font-extrabold text-slate-900">Verify a SkillProof Credential</h1>
-      <p class="text-sm text-slate-600">Inspect credential status (<span class="font-semibold">Valid, Revoked, Invalid, Expired</span>) and detect unauthorized payload tampering.</p>
+      <p class="text-sm text-slate-600">Inspect authenticity, tamper-detection status (<span class="font-semibold">Valid, Tampered, Revoked, Not Found</span>), and issuer claims.</p>
     </div>
 
     <div class="sp-card p-6 space-y-4">
       <form id="verify-form" class="flex flex-col sm:flex-row gap-3">
-        <input id="cred-id-input" type="text" placeholder="Enter Credential ID (e.g., SP-2026-PY-8F3A1C)" class="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono" />
+        <input id="cred-id-input" type="text" placeholder="Enter Credential ID (e.g., SP-A1B2C3D4E5F6)" class="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm font-mono" />
         <button type="submit" class="px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700">Verify Now</button>
       </form>
-      <div class="flex flex-wrap gap-2 text-xs text-slate-500">
-        <span>Try sample IDs:</span>
-        <button type="button" data-sample="SP-2026-PY-8F3A1C" class="font-mono text-indigo-600 hover:underline">SP-2026-PY-8F3A1C</button>
-        <button type="button" data-sample="SP-2026-DBG-4B92E0" class="font-mono text-indigo-600 hover:underline">SP-2026-DBG-4B92E0</button>
-      </div>
     </div>
 
     <div id="verify-result" class="hidden sp-card p-6 space-y-5"></div>
 
     <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600">
-      <strong>Security Note:</strong> A database record or QR code alone is never tamper-proof. SkillProof AI signs canonical credential metadata cryptographically on the server (or via Web Crypto HMAC-SHA256 in Demo Mode) so any alteration to skill name, level, learner ID, or expiry fails verification immediately.
+      <strong>Security Note:</strong> SkillProof AI signs canonical credential claims with an Ed25519 asymmetric key on the Django server. Verification recomputes the canonical payload and checks both database integrity and the cryptographic signature.
     </div>
   </main>
 
   <script type="module">
     import { ENDPOINTS } from './js/config.js';
-    import { apiRequest, ensureDemoCredentialSignatures, escapeHtml, verifyDemoCredential } from './js/api.js';
+    import { apiRequest, escapeHtml, formatDate, verifyDemoCredential } from './js/api.js';
     import { renderAppShell } from './js/layout.js';
 
     await renderAppShell({ pageTitle: 'Credential Verification' });
-    await ensureDemoCredentialSignatures();
 
     const input = document.getElementById('cred-id-input');
     const resultBox = document.getElementById('verify-result');
@@ -52,90 +46,78 @@
       valid: { label: 'VALID CREDENTIAL', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
       revoked: { label: 'REVOKED', cls: 'bg-rose-50 text-rose-800 border-rose-200' },
       expired: { label: 'EXPIRED', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+      tampered: { label: 'INVALID / TAMPERED', cls: 'bg-rose-100 text-rose-900 border-rose-300' },
       invalid: { label: 'INVALID / TAMPERED', cls: 'bg-rose-100 text-rose-900 border-rose-300' },
+      not_found: { label: 'NOT FOUND', cls: 'bg-slate-100 text-slate-700 border-slate-300' },
     };
 
-    async function runVerify(id, tamperSkill = null) {
+    async function runVerify(id) {
       if (!id) return;
       input.value = id;
 
-      const data = await apiRequest(
-        ENDPOINTS.verifyCredential(encodeURIComponent(id)),
-        { method: 'GET' },
+      const raw = await apiRequest(
+        ENDPOINTS.verifyCredential(id),
+        { method: 'GET', allowStatuses: [404] },
         async (state) => {
           const found = state.credentials.find((c) => c.id.toLowerCase() === id.toLowerCase());
           if (!found) {
-            return {
-              credential_id: id,
-              status: 'invalid',
-              reason: 'No matching credential record found.',
-            };
+            return { found: false, status: 'not_found', credential_id: id, message: 'No matching credential found in offline demo state.' };
           }
-          const clone = structuredClone(found);
-          if (tamperSkill) clone.skill_name = tamperSkill;
-          const check = await verifyDemoCredential(clone, found.signature);
+          const check = await verifyDemoCredential(found);
           return {
-            credential_id: clone.id,
+            found: true,
             status: check.status,
-            reason: check.reason,
-            learner_identifier: clone.learner_identifier,
-            skill_name: clone.skill_name,
-            skill_level: clone.skill_level,
-            assessment_reference: clone.assessment_reference,
-            issue_date: clone.issue_date,
-            expires_at: clone.expires_at,
-            algorithm: clone.algorithm,
-            signature: found.signature,
-            verification_url: `${window.location.origin}${window.location.pathname}?id=${encodeURIComponent(clone.id)}`,
+            message: check.reason,
+            credential_id: found.id,
+            algorithm: found.algorithm,
+            issued_at: found.issue_date,
+            claims: {
+              subject_name: found.learner_identifier,
+              skill_name: found.skill_name,
+              skill_level: found.skill_level,
+              score: found.score,
+              evidence_reference: found.assessment_reference,
+            },
           };
         }
       );
 
-      const badge = statusBadge[data.status] || statusBadge.invalid;
+      const claims = raw.claims || {};
+      const badge = statusBadge[raw.status] || statusBadge.not_found;
       resultBox.classList.remove('hidden');
       resultBox.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
-            <div class="text-xs text-slate-500 font-mono">ID: ${escapeHtml(data.credential_id)}</div>
-            <h2 class="text-xl font-bold text-slate-900 mt-0.5">${escapeHtml(data.skill_name || 'Unknown Credential')}</h2>
+            <div class="text-xs text-slate-500 font-mono">ID: ${escapeHtml(raw.credential_id || id)}${raw.is_demo ? ' · DEMO CREDENTIAL' : ''}</div>
+            <h2 class="text-xl font-bold text-slate-900 mt-0.5">${escapeHtml(claims.skill_name || 'Credential Verification')}</h2>
           </div>
           <span class="px-3 py-1.5 rounded-full border text-xs font-extrabold tracking-wide ${badge.cls}">${badge.label}</span>
         </div>
-        <p class="text-sm text-slate-700">${escapeHtml(data.reason || '')}</p>
+        <p class="text-sm text-slate-700">${escapeHtml(raw.message || raw.reason || '')}</p>
         ${
-          data.learner_identifier
+          raw.found && claims.subject_name
             ? `
           <div class="grid sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <div><span class="text-slate-500">Learner Identifier:</span> <strong class="text-slate-900">${escapeHtml(data.learner_identifier)}</strong></div>
-            <div><span class="text-slate-500">Skill Level:</span> <strong class="text-slate-900">${escapeHtml(data.skill_level)}</strong></div>
-            <div><span class="text-slate-500">Assessment Ref:</span> <strong class="text-slate-900">${escapeHtml(data.assessment_reference)}</strong></div>
-            <div><span class="text-slate-500">Issue Date / Expiry:</span> <strong class="text-slate-900">${escapeHtml(data.issue_date)} → ${escapeHtml(data.expires_at || 'No Expiry')}</strong></div>
-            <div class="sm:col-span-2"><span class="text-slate-500">Algorithm:</span> <strong class="text-slate-900">${escapeHtml(data.algorithm)}</strong></div>
-            <div class="sm:col-span-2 break-all"><span class="text-slate-500">Cryptographic Signature:</span> <code class="font-mono text-[11px] text-indigo-700">${escapeHtml(data.signature)}</code></div>
-          </div>
-          <div class="flex flex-wrap gap-2 pt-1">
-            <button id="simulate-tamper-btn" type="button" class="px-3 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100">Simulate Tampered Skill Name</button>
-            <button id="restore-verify-btn" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100">Re-Verify Original</button>
+            <div><span class="text-slate-500">Learner:</span> <strong class="text-slate-900">${escapeHtml(claims.subject_name)}</strong></div>
+            <div><span class="text-slate-500">Skill Level:</span> <strong class="text-slate-900">${escapeHtml(claims.skill_level)}${claims.score !== undefined ? ` (${Math.round(claims.score)}/100)` : ''}</strong></div>
+            <div><span class="text-slate-500">Evidence Ref:</span> <strong class="text-slate-900">${escapeHtml(claims.evidence_reference || '—')}</strong></div>
+            <div><span class="text-slate-500">Issued At:</span> <strong class="text-slate-900">${escapeHtml(formatDate(raw.issued_at))}</strong></div>
+            <div><span class="text-slate-500">Algorithm:</span> <strong class="text-slate-900">${escapeHtml(raw.algorithm || 'Ed25519')}</strong></div>
+            <div><span class="text-slate-500">Key ID:</span> <strong class="text-slate-900 font-mono">${escapeHtml(raw.signing_key_id || '—')}</strong></div>
+            ${raw.integrity_verified !== undefined ? `<div><span class="text-slate-500">Signature Valid:</span> <strong class="${raw.signature_valid ? 'text-emerald-700' : 'text-rose-700'}">${raw.signature_valid ? 'Yes' : 'No'}</strong></div>` : ''}
+            ${raw.payload_intact !== undefined ? `<div><span class="text-slate-500">Payload Intact:</span> <strong class="${raw.payload_intact ? 'text-emerald-700' : 'text-rose-700'}">${raw.payload_intact ? 'Yes' : 'No'}</strong></div>` : ''}
+            ${raw.revoked ? `<div class="sm:col-span-2 text-rose-700"><strong>Revocation Reason:</strong> ${escapeHtml(raw.revocation_reason || 'Revoked')}</div>` : ''}
+            ${claims.disclaimer ? `<div class="sm:col-span-2 text-[11px] text-slate-500 pt-1 border-t border-slate-200">${escapeHtml(claims.disclaimer)}</div>` : ''}
           </div>
         `
             : ''
         }
       `;
-
-      document.getElementById('simulate-tamper-btn')?.addEventListener('click', () => {
-        runVerify(id, 'Tampered Skill: Distributed Systems Master');
-      });
-      document.getElementById('restore-verify-btn')?.addEventListener('click', () => {
-        runVerify(id, null);
-      });
     }
 
     document.getElementById('verify-form').addEventListener('submit', (e) => {
       e.preventDefault();
       runVerify(input.value.trim());
-    });
-    document.querySelectorAll('[data-sample]').forEach((btn) => {
-      btn.addEventListener('click', () => runVerify(btn.getAttribute('data-sample')));
     });
 
     const urlId = new URLSearchParams(window.location.search).get('id');

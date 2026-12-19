@@ -68,7 +68,7 @@
     if (!user) throw new Error('Redirecting');
     await renderAppShell({ activePage: 'skill-analysis.html', pageTitle: 'Skill Analysis' });
 
-    const data = await apiRequest(
+    const raw = await apiRequest(
       ENDPOINTS.learnerSkills,
       { method: 'GET' },
       (state) => {
@@ -97,6 +97,40 @@
       }
     );
 
+    let data;
+    if (Array.isArray(raw?.skills)) {
+      const demonstrated = raw.skills.map((s) => ({
+        skill_name: s.skill_name,
+        score: Math.round(Number(s.latest_score)),
+        level: s.latest_level,
+        attempt_id: s.evidence_reference?.startsWith('Submission:') ? s.evidence_reference.split(':')[1] : '',
+        evidence_title: `${s.attempts_count} attempt(s) · Best: ${Math.round(Number(s.best_score))}/100 · Growth: ${s.growth_delta >= 0 ? '+' : ''}${s.growth_delta}`,
+        submitted_at: s.last_assessed_at,
+      }));
+      const hist = [];
+      raw.skills.forEach((s) => {
+        (s.history || []).forEach((h) => {
+          hist.push({
+            date: formatDate(h.assessment_date),
+            rawDate: h.assessment_date,
+            skill: s.skill_name,
+            score: Math.round(Number(h.score)),
+          });
+        });
+      });
+      hist.sort((a, b) => new Date(a.rawDate) - new Date(b.rawDate));
+
+      data = {
+        demonstrated_skills: demonstrated,
+        self_declared_skills: user.self_declared_skills || [],
+        score_history: hist,
+        strengths: demonstrated.filter((d) => d.score >= 75).map((d) => `${d.skill_name} (${d.score}/100 — Strong)`),
+        improvement_areas: demonstrated.filter((d) => d.score < 75).map((d) => `${d.skill_name} (${d.score}/100 — target 75+)`),
+      };
+    } else {
+      data = raw;
+    }
+
     const demoList = document.getElementById('demonstrated-list');
     demoList.innerHTML = (data.demonstrated_skills || [])
       .map(
@@ -113,7 +147,7 @@
           </div>
           <div class="flex items-center justify-between text-xs text-slate-500">
             <span>Evidence: ${escapeHtml(d.evidence_title)} (${formatDate(d.submitted_at)})</span>
-            <a href="assessment-result.html?attempt=${encodeURIComponent(d.attempt_id)}" class="font-semibold text-indigo-600 hover:underline">View Rubric →</a>
+            ${d.attempt_id ? `<a href="assessment-result.html?attempt=${encodeURIComponent(d.attempt_id)}" class="font-semibold text-indigo-600 hover:underline">View Rubric →</a>` : ''}
           </div>
         </div>`
       )

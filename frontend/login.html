@@ -55,7 +55,7 @@
           <span class="text-xs font-bold uppercase tracking-wider text-amber-700">1-Click Demo Mode Access</span>
           <span class="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">Demo Only</span>
         </div>
-        <p class="text-xs text-slate-500">Test every role immediately without waiting for backend credentials:</p>
+        <p class="text-xs text-slate-500">Seeded backend demo accounts (password: <code class="font-mono font-semibold text-slate-700">DemoPassword123!</code>): <span class="font-mono">aarav@skillproof.demo</span>, <span class="font-mono">recruiter1@skillproof.demo</span>, <span class="font-mono">admin@skillproof.demo</span>.</p>
         <div class="grid grid-cols-3 gap-2">
           <button type="button" data-demo-role="learner" class="py-2 px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:border-indigo-500 hover:text-indigo-600">Learner Demo</button>
           <button type="button" data-demo-role="recruiter" class="py-2 px-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:border-emerald-500 hover:text-emerald-600">Recruiter Demo</button>
@@ -87,8 +87,8 @@
   </div>
 
   <script type="module">
-    import { ENDPOINTS, getApiBaseUrl, setApiBaseUrl } from './js/config.js';
-    import { apiRequest, showToast } from './js/api.js';
+    import { getApiBaseUrl, setApiBaseUrl } from './js/config.js';
+    import { getBackendStatus, setDemoModeForced, showToast } from './js/api.js';
     import { getDashboardUrlForRole, loginAsDemoRole, loginUser } from './js/auth.js';
     import { refreshConnectionBadge, renderAppShell } from './js/layout.js';
 
@@ -123,10 +123,28 @@
     });
 
     document.querySelectorAll('[data-demo-role]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const role = btn.getAttribute('data-demo-role');
+        if (getBackendStatus() === true) {
+          const emailMap = {
+            learner: 'aarav@skillproof.demo',
+            recruiter: 'recruiter1@skillproof.demo',
+            admin: 'admin@skillproof.demo',
+          };
+          try {
+            const res = await loginUser({ email: emailMap[role], password: 'DemoPassword123!' });
+            showToast(`Signed in as seeded ${role} account`, 'success');
+            window.location.href = getDashboardUrlForRole(res.user.role, true);
+            return;
+          } catch (err) {
+            errBox.textContent = `Live login failed (${err.message}). Make sure python manage.py seed_demo_data was run.`;
+            errBox.classList.remove('hidden');
+            return;
+          }
+        }
+        setDemoModeForced(true);
         const user = loginAsDemoRole(role);
-        showToast(`Signed in as Demo ${role}`, 'success');
+        showToast(`Signed in as Offline Demo ${role}`, 'success');
         window.location.href = getDashboardUrlForRole(user.role, user.onboarding_completed);
       });
     });
@@ -137,11 +155,8 @@
     document.getElementById('forgot-send').addEventListener('click', async () => {
       const email = document.getElementById('forgot-email').value.trim();
       if (!email) return showToast('Enter an email address first.', 'warning');
-      await apiRequest(ENDPOINTS.passwordReset, { method: 'POST', body: { email } }, () => ({
-        detail: 'Demo Mode: Password reset email simulated.',
-      }));
       modal.classList.add('hidden');
-      showToast('If an account exists, reset instructions were sent.', 'success');
+      showToast('Password reset email service is not configured on the local backend. Use Change Password in Settings or contact an admin.', 'info');
     });
   </script>
 </body>

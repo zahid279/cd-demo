@@ -1,18 +1,27 @@
 /**
  * SkillProof AI — Skill Assessment Center & Adaptive Engine Logic
- * Handles Coding (CodeMirror + Demo Evaluator), Case Study, Voice (MediaRecorder + Web Speech API),
- * and Mini-Project submissions, plus transparent rubric scoring.
+ * Wired to Django REST API:
+ *   GET  /api/assessments/
+ *   POST /api/assessments/start/
+ *   GET  /api/assessments/{id}/
+ *   POST /api/assessments/{id}/run/        (sample tests only, AST-safe runner)
+ *   POST /api/submissions/draft/           (low-connectivity draft sync)
+ *   POST /api/submissions/                 (idempotent submit + scoring)
+ *   POST /api/projects/                    (portfolio project evidence upload)
  */
 
-import { ENDPOINTS } from './config.js';
+import { ENDPOINTS, STORAGE_KEYS } from './config.js';
 import {
   apiRequest,
   computeDemoHmac,
   canonicalCredentialPayload,
+  difficultyLabel,
   escapeHtml,
+  getBackendStatus,
   getSkillLevel,
   levelBadgeClass,
   showToast,
+  unwrapResults,
 } from './api.js';
 import { getCurrentUser } from './auth.js';
 import { applyTranslations, getPreferredLanguage } from './i18n.js';
@@ -20,8 +29,10 @@ import { applyTranslations, getPreferredLanguage } from './i18n.js';
 let allAssessments = [];
 let thresholds = null;
 let activeAssessment = null;
+let activeQuestion = null;
 let activeCategory = 'all';
 let codeEditor = null;
+let activeSessionMeta = null;
 
 // Voice state
 let mediaRecorder = null;
@@ -29,6 +40,52 @@ let audioChunks = [];
 let recordedBlob = null;
 let speechRecognition = null;
 let liveTranscript = '';
+
+function makeClientRequestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function normalizeAssessment(a) {
+  const isBackend = typeof a.assessment_type === 'string';
+  if (!isBackend) return a;
+  const rubricObj = a.rubric || a.evaluation_rubric || {};
+  const criteriaList = Object.entries(rubricObj).map(
+    ([k, v]) => `${k.charAt(0).toUpperCase() + k.slice(1)}: ${v}%`
+  );
+  return {
+    ...a,
+    _backend: true,
+    category: a.assessment_type || 'coding',
+    difficulty: difficultyLabel(a.difficulty),
+    raw_difficulty: a.difficulty,
+    time_estimate: `${a.duration || 30} mins`,
+    instructions: a.instructions || 'Click Start Assessment to view full instructions and question prompt.',
+    instructions_kn: a.instructions_kn || '',
+    evaluation_criteria: criteriaList.length ? criteriaList : ['Correctness', 'Reasoning', 'Efficiency', 'Explanation'],
+  };
+}
+
+function saveLocalDraft(assessmentId, payload) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ASSESSMENT_DRAFTS);
+    const map = raw ? JSON.parse(raw) : {};
+    map[String(assessmentId)] = { ...payload, saved_at: new Date().toISOString() };
+    localStorage.setItem(STORAGE_KEYS.ASSESSMENT_DRAFTS, JSON.stringify(map));
+  } catch {
+    // Non-critical
+  }
+}
+
+function loadLocalDraft(assessmentId) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ASSESSMENT_DRAFTS);
+    const map = raw ? JSON.parse(raw) : {};
+    return map[String(assessmentId)] || null;
+  } catch {
+    return null;
+  }
+}
 
 function selectAdaptiveRecommendation(assessments, attempts, th) {
   if (!assessments.length) return null;
@@ -62,21 +119,21 @@ function evaluatePythonDemo(code, assessment) {
   const hasReturn = /\breturn\b/.test(clean);
   const hasLoopOrComp = /\bfor\b|\bwhile\b|\[.*for.*\]|\{.*for.*\}/.test(clean);
 
-  const results = (assessment.test_cases || []).map((tc, idx) => {
-    // Transparent deterministic demo heuristic (never pretends to be real container execution)
+  const cases = assessment.test_cases || assessment.sample_test_cases || [];
+  const results = cases.map((tc, idx) => {
     const passed = hasDef && hasReturn && (hasLoopOrComp || idx === 2);
     return {
-      name: tc.name,
+      name: tc.name || `Test ${idx + 1}`,
       passed,
-      expected: tc.expected,
-      actual: passed ? tc.expected : 'Demo Evaluator: Incomplete function logic or missing return/iteration',
+      expected: String(tc.expected ?? ''),
+      actual: passed ? String(tc.expected ?? '') : 'Demo Evaluator: Incomplete function logic or missing return/iteration',
       stderr: hasDef ? '' : 'Syntax/Structure check: Expected a Python function definition.',
     };
   });
 
   return {
     sandbox_mode: 'demo',
-    notice: 'Demo Evaluator Active: Isolated Docker/nsjail execution service is offline, so deterministic structural checks are shown instead of claiming live sandbox execution.',
+    notice: 'Demo Evaluator Active: Django backend is offline, so deterministic structural checks are shown instead of claiming live sandbox execution.',
     results,
   };
 }
@@ -124,7 +181,7 @@ export async function initAssessmentCenter() {
   applyTranslations(document, lang);
 
   const data = await apiRequest(
-    ENDPOINTS.assessments,
+    `${ENDPOINTS.assessments}?page_size=50`,
     { method: 'GET' },
     (state) => ({
       assessments: state.assessments,
@@ -133,9 +190,13 @@ export async function initAssessmentCenter() {
     })
   );
 
-  allAssessments = data.assessments || [];
-  thresholds = data.thresholds;
-  const adaptive = data.adaptive_recommendation || selectAdaptiveRecommendation(allAssessments, data.attempts || [], thresholds);
+  const rawList = data.results ? unwrapResults(data) : data.assessments || [];
+  allAssessments = rawList.map(normalizeAssessment);
+  thresholds = data.thresholds || null;
+
+  const adaptive =
+    data.adaptive_recommendation ||
+    selectAdaptiveRecommendation(allAssessments, data.attempts || [], thresholds);
 
   renderAdaptiveBanner(adaptive);
   renderCatalog();
@@ -143,8 +204,8 @@ export async function initAssessmentCenter() {
 
   const urlAssessmentId = new URLSearchParams(window.location.search).get('id');
   if (urlAssessmentId) {
-    const found = allAssessments.find((a) => a.id === urlAssessmentId);
-    if (found) openAssessmentWorkspace(found);
+    const found = allAssessments.find((a) => String(a.id) === String(urlAssessmentId));
+    if (found) await openAssessmentWorkspace(found);
   }
 }
 
@@ -203,6 +264,11 @@ function renderCatalog() {
   const lang = getCurrentUser()?.preferred_language || getPreferredLanguage();
   const filtered = activeCategory === 'all' ? allAssessments : allAssessments.filter((a) => a.category === activeCategory);
 
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="sp-card p-6 text-xs text-slate-500 md:col-span-3">No assessments in this category yet. Check Coding Challenges or Case Studies, or submit a Mini Project on your <a href="portfolio.html" class="text-indigo-600 font-semibold hover:underline">Skill Portfolio</a>.</div>`;
+    return;
+  }
+
   grid.innerHTML = filtered
     .map((a) => {
       const cat = categoryBadge(a.category);
@@ -239,13 +305,39 @@ function renderCatalog() {
 
   grid.querySelectorAll('[data-start-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const found = allAssessments.find((a) => a.id === btn.getAttribute('data-start-id'));
+      const found = allAssessments.find((a) => String(a.id) === String(btn.getAttribute('data-start-id')));
       if (found) openAssessmentWorkspace(found);
     });
   });
 }
 
-function openAssessmentWorkspace(assessment) {
+async function openAssessmentWorkspace(summaryAssessment) {
+  let assessment = summaryAssessment;
+  activeSessionMeta = null;
+  activeQuestion = null;
+
+  if (summaryAssessment._backend && getBackendStatus() !== false) {
+    try {
+      const started = await apiRequest(ENDPOINTS.assessmentStart, {
+        method: 'POST',
+        body: { assessment_id: summaryAssessment.id, adaptive: true },
+      });
+      if (started?.assessment) {
+        assessment = normalizeAssessment(started.assessment);
+        activeSessionMeta = started.session || null;
+      }
+    } catch {
+      try {
+        const detail = await apiRequest(ENDPOINTS.assessmentDetail(summaryAssessment.id), { method: 'GET' });
+        assessment = normalizeAssessment(detail);
+      } catch (err) {
+        showToast(err.message || 'Could not load assessment details.', 'error');
+        return;
+      }
+    }
+    activeQuestion = assessment.questions?.[0] || null;
+  }
+
   activeAssessment = assessment;
   const ws = document.getElementById('assessment-workspace');
   const catalogSection = document.getElementById('catalog-section');
@@ -254,7 +346,20 @@ function openAssessmentWorkspace(assessment) {
 
   const lang = getCurrentUser()?.preferred_language || getPreferredLanguage();
   const instr = lang === 'kn' && assessment.instructions_kn ? assessment.instructions_kn : assessment.instructions;
+  const qText = activeQuestion
+    ? (lang === 'kn' && activeQuestion.question_text_kn ? activeQuestion.question_text_kn : activeQuestion.question_text)
+    : '';
   const cat = categoryBadge(assessment.category);
+
+  const sampleExamples = activeQuestion?.sample_test_cases?.length
+    ? activeQuestion.sample_test_cases.map((tc) => ({
+        input: `${tc.function_name}(${(tc.args || []).map((x) => JSON.stringify(x)).join(', ')})`,
+        output: JSON.stringify(tc.expected),
+      }))
+    : assessment.examples || [];
+
+  const effectiveMins = activeSessionMeta?.effective_duration_minutes;
+  const hiddenCount = activeQuestion?.hidden_test_cases_count || 0;
 
   ws.innerHTML = `
     <div class="sp-card p-6 space-y-6">
@@ -264,7 +369,7 @@ function openAssessmentWorkspace(assessment) {
           <div class="flex flex-wrap items-center gap-2">
             <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${cat.cls}">${cat.label}</span>
             <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${levelBadgeClass(assessment.difficulty)}">${escapeHtml(assessment.difficulty)}</span>
-            <span class="text-xs text-slate-500">Skill: <strong>${escapeHtml(assessment.skill_name)}</strong> • Est: ${escapeHtml(assessment.time_estimate)}</span>
+            <span class="text-xs text-slate-500">Skill: <strong>${escapeHtml(assessment.skill_name)}</strong> • Est: ${escapeHtml(effectiveMins ? `${effectiveMins} mins (accommodations applied)` : assessment.time_estimate)}</span>
           </div>
           <h2 class="mt-2 text-xl font-extrabold text-slate-900">${escapeHtml(assessment.title)}</h2>
         </div>
@@ -274,13 +379,17 @@ function openAssessmentWorkspace(assessment) {
         <div class="lg:col-span-5 space-y-4">
           <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
             <div class="text-xs font-bold uppercase tracking-wider text-slate-600" data-i18n="assess_instructions">Instructions</div>
-            <p class="text-sm text-slate-700 leading-relaxed">${escapeHtml(instr)}</p>
+            <p class="text-sm text-slate-700 leading-relaxed whitespace-pre-line">${escapeHtml(instr)}</p>
+            ${qText ? `<div class="pt-2 border-t border-slate-200 text-sm font-medium text-slate-900 whitespace-pre-line">${escapeHtml(qText)}</div>` : ''}
           </div>
           ${
-            assessment.examples?.length
+            sampleExamples.length
               ? `<div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <div class="text-xs font-bold uppercase tracking-wider text-slate-600" data-i18n="assess_coding_examples">Input / Output Examples</div>
-                  ${assessment.examples
+                  <div class="flex items-center justify-between">
+                    <div class="text-xs font-bold uppercase tracking-wider text-slate-600" data-i18n="assess_coding_examples">Sample Test Cases</div>
+                    ${hiddenCount ? `<span class="text-[11px] font-semibold text-indigo-600">+ ${hiddenCount} hidden test(s) on submit</span>` : ''}
+                  </div>
+                  ${sampleExamples
                     .map(
                       (ex) => `<div class="text-xs font-mono bg-white p-2.5 rounded border border-slate-200">
                         <div><span class="text-slate-400">Input:</span> ${escapeHtml(ex.input)}</div>
@@ -318,30 +427,41 @@ function openAssessmentWorkspace(assessment) {
 
   applyTranslations(ws, lang);
 
-  if (assessment.category === 'coding') mountCodingPane(assessment);
-  else if (assessment.category === 'case_study') mountCaseStudyPane(assessment);
-  else if (assessment.category === 'voice') mountVoicePane(assessment);
+  if (assessment.category === 'coding') mountCodingPane(assessment, activeQuestion);
+  else if (assessment.category === 'case_study') mountCaseStudyPane(assessment, activeQuestion);
+  else if (assessment.category === 'voice') mountVoicePane(assessment, activeQuestion);
   else if (assessment.category === 'mini_project') mountMiniProjectPane(assessment);
 }
 
-function mountCodingPane(assessment) {
+function mountCodingPane(assessment, question) {
   const pane = document.getElementById('workspace-interactive-pane');
+  const savedDraft = loadLocalDraft(assessment.id);
+  const starter = savedDraft?.submitted_code || question?.starter_code || assessment.starter_code || '';
+  const langUsed = getCurrentUser()?.preferred_language || getPreferredLanguage();
+  const clientRequestId = makeClientRequestId();
+
   pane.innerHTML = `
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <label class="text-xs font-semibold text-slate-600" for="code-lang">Language:</label>
           <select id="code-lang" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold">
-            <option value="python" selected>Python 3 (Isolated Sandbox / Demo)</option>
+            <option value="python" selected>Python 3 (AST-Safe Sandbox)</option>
           </select>
         </div>
-        <div class="flex items-center gap-2">
-          <button type="button" id="run-code-btn" class="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-100">▶ Run Tests</button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="save-draft-btn" class="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100">Save Draft</button>
+          <button type="button" id="run-code-btn" class="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-100">▶ Run Sample Tests</button>
           <button type="button" id="submit-code-btn" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Submit Solution</button>
         </div>
       </div>
 
-      <textarea id="code-editor-textarea">${escapeHtml(assessment.starter_code || '')}</textarea>
+      <textarea id="code-editor-textarea">${escapeHtml(starter)}</textarea>
+
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Optional Explanation / Approach Notes</label>
+        <textarea id="code-explanation" rows="2" placeholder="Briefly explain your approach, edge cases, and time complexity..." class="w-full rounded-lg border border-slate-300 p-2.5 text-xs">${escapeHtml(savedDraft?.submitted_answer || '')}</textarea>
+      </div>
 
       <div id="code-test-results" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2"></div>
     </div>
@@ -359,95 +479,156 @@ function mountCodingPane(assessment) {
   }
 
   const getCode = () => (codeEditor ? codeEditor.getValue() : ta.value);
+  const getNotes = () => document.getElementById('code-explanation').value.trim();
+
+  document.getElementById('save-draft-btn').addEventListener('click', async () => {
+    const submitted_code = getCode();
+    const submitted_answer = getNotes();
+    saveLocalDraft(assessment.id, { submitted_code, submitted_answer });
+    if (assessment._backend) {
+      try {
+        await apiRequest(ENDPOINTS.submissionDraft, {
+          method: 'POST',
+          body: {
+            assessment: assessment.id,
+            question: question?.id || null,
+            submitted_code,
+            submitted_answer,
+            language_used: langUsed,
+            client_request_id: clientRequestId,
+          },
+        });
+        showToast('Draft synced to backend!', 'success');
+        return;
+      } catch {
+        // Already saved locally
+      }
+    }
+    showToast('Draft saved locally (offline).', 'info');
+  });
 
   document.getElementById('run-code-btn').addEventListener('click', async () => {
     const code = getCode();
-    const res = await apiRequest(
-      ENDPOINTS.assessmentRun(assessment.id),
-      { method: 'POST', body: { language: 'python', code } },
-      () => evaluatePythonDemo(code, assessment)
-    );
-    const out = document.getElementById('code-test-results');
-    out.classList.remove('hidden');
-    out.innerHTML = `
-      <div class="flex items-center justify-between">
-        <div class="text-xs font-bold text-slate-800">Test Case Results</div>
-        <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold">${
-          res.sandbox_mode === 'isolated' ? 'Isolated Sandbox' : 'Demo Evaluator (No Live Sandbox)'
-        }</span>
-      </div>
-      ${res.notice ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">${escapeHtml(res.notice)}</p>` : ''}
-      <div class="space-y-2">
-        ${(res.results || [])
-          .map(
-            (r) => `<div class="p-2.5 rounded-lg bg-white border ${r.passed ? 'border-emerald-200' : 'border-rose-200'} text-xs">
-              <div class="flex items-center justify-between font-semibold">
-                <span>${escapeHtml(r.name)}</span>
-                <span class="${r.passed ? 'text-emerald-600' : 'text-rose-600'}">${r.passed ? 'PASS' : 'FAIL'}</span>
-              </div>
-              <div class="text-slate-500 font-mono mt-1">Expected: ${escapeHtml(r.expected)} | Got: ${escapeHtml(r.actual)}</div>
-            </div>`
-          )
-          .join('')}
-      </div>
-    `;
+    const btn = document.getElementById('run-code-btn');
+    btn.disabled = true;
+    btn.textContent = 'Running...';
+    try {
+      const res = await apiRequest(
+        ENDPOINTS.assessmentRun(assessment.id),
+        { method: 'POST', body: { question_id: question?.id || null, language: 'python', code } },
+        () => evaluatePythonDemo(code, assessment)
+      );
+      const out = document.getElementById('code-test-results');
+      out.classList.remove('hidden');
+      out.innerHTML = `
+        <div class="flex items-center justify-between">
+          <div class="text-xs font-bold text-slate-800">Sample Test Results</div>
+          <span class="px-2 py-0.5 rounded ${res.sandbox_mode === 'isolated' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'} text-[11px] font-semibold">${
+            res.sandbox_mode === 'isolated' ? 'AST-Safe Backend Sandbox' : 'Demo Evaluator (Offline)'
+          }</span>
+        </div>
+        ${res.error ? `<p class="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2 font-mono">${escapeHtml(res.error)}</p>` : ''}
+        ${res.notice ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">${escapeHtml(res.notice)}</p>` : ''}
+        <div class="space-y-2">
+          ${(res.results || [])
+            .map(
+              (r) => `<div class="p-2.5 rounded-lg bg-white border ${r.passed ? 'border-emerald-200' : 'border-rose-200'} text-xs">
+                <div class="flex items-center justify-between font-semibold">
+                  <span>${escapeHtml(r.name)}</span>
+                  <span class="${r.passed ? 'text-emerald-600' : 'text-rose-600'}">${r.passed ? 'PASS' : 'FAIL'}</span>
+                </div>
+                <div class="text-slate-500 font-mono mt-1">Expected: ${escapeHtml(r.expected)} | Got: ${escapeHtml(r.actual)}</div>
+              </div>`
+            )
+            .join('') || '<p class="text-xs text-slate-500">No sample tests configured.</p>'}
+        </div>
+      `;
+    } catch (err) {
+      showToast(err.message || 'Could not execute sample tests.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '▶ Run Sample Tests';
+    }
   });
 
   document.getElementById('submit-code-btn').addEventListener('click', async () => {
     const code = getCode();
-    const res = await apiRequest(
-      ENDPOINTS.assessmentSubmit(assessment.id),
-      { method: 'POST', body: { category: 'coding', language: 'python', code } },
-      async (state, persist) => {
-        const evalRes = evaluatePythonDemo(code, assessment);
-        const passed = evalRes.results.filter((r) => r.passed).length;
-        const totalTests = evalRes.results.length || 1;
-        const correctness = Math.round((passed / totalTests) * 100);
-        const hasDoc = /"""|'''|#/.test(code) ? 80 : 62;
-        const overall = Math.round(correctness * 0.6 + hasDoc * 0.4);
-        const level = getSkillLevel(overall, state.thresholds);
-
-        const attempt = {
-          id: `att-${Date.now()}`,
-          learner_id: getCurrentUser()?.id || 'usr-learner-01',
-          assessment_id: assessment.id,
-          assessment_title: assessment.title,
-          category: 'coding',
-          skill_name: assessment.skill_name,
-          submitted_at: new Date().toISOString(),
-          overall_score: overall,
-          skill_level: level,
-          evaluation_mode: 'rule_based_demo',
-          verification_status: 'Demo Evaluator (Not Externally Executed)',
-          criteria: {
-            correctness,
-            logical_reasoning: Math.min(95, correctness + 2),
-            problem_solving: overall,
-            code_quality: hasDoc,
-            explanation_quality: null,
+    const notes = getNotes();
+    const btn = document.getElementById('submit-code-btn');
+    btn.disabled = true;
+    btn.textContent = 'Evaluating...';
+    try {
+      const res = await apiRequest(
+        ENDPOINTS.submissions,
+        {
+          method: 'POST',
+          body: {
+            assessment: assessment.id,
+            question: question?.id || null,
+            submitted_code: code,
+            submitted_answer: notes,
+            language_used: langUsed,
+            client_request_id: clientRequestId,
           },
-          rubric_breakdown: [
-            { criterion: 'Test Case Pass Rate (Demo Evaluator)', score: `${passed}/${totalTests}`, weight: '60%', notes: evalRes.notice },
-            { criterion: 'Code Structure & Comments', score: `${hasDoc}/100`, weight: '40%', notes: 'Checked function definition, returns, and docstrings/comments.' },
-          ],
-          strengths: passed === totalTests ? ['Passed all demo test cases'] : ['Submitted structured Python function'],
-          weaknesses: passed < totalTests ? ['Some test cases failed or logic incomplete'] : ['Run against live isolated backend sandbox once connected'],
-          next_steps: ['Review detailed rubric breakdown', 'Proceed to next adaptive challenge or roadmap task'],
-        };
-        state.attempts.push(attempt);
-        state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: overall });
-        await maybeIssueDemoCredential(state, attempt);
-        persist(state);
-        return { attempt_id: attempt.id, result: attempt };
-      }
-    );
-    showToast('Coding assessment evaluated!', 'success');
-    window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.attempt_id)}`;
+        },
+        async (state, persist) => {
+          const evalRes = evaluatePythonDemo(code, assessment);
+          const passed = evalRes.results.filter((r) => r.passed).length;
+          const totalTests = evalRes.results.length || 1;
+          const correctness = Math.round((passed / totalTests) * 100);
+          const hasDoc = /"""|'''|#/.test(code) ? 80 : 62;
+          const overall = Math.round(correctness * 0.6 + hasDoc * 0.4);
+          const level = getSkillLevel(overall, state.thresholds);
+
+          const attempt = {
+            id: `att-${Date.now()}`,
+            learner_id: getCurrentUser()?.id || 'usr-learner-01',
+            assessment_id: assessment.id,
+            assessment_title: assessment.title,
+            category: 'coding',
+            skill_name: assessment.skill_name,
+            submitted_at: new Date().toISOString(),
+            overall_score: overall,
+            skill_level: level,
+            evaluation_mode: 'demo_rule_based',
+            verification_status: 'Demo Evaluator (Offline)',
+            criteria: {
+              correctness,
+              logical_reasoning: Math.min(95, correctness + 2),
+              problem_solving: overall,
+              code_quality: hasDoc,
+              explanation_quality: null,
+            },
+            rubric_breakdown: [
+              { criterion: 'Test Case Pass Rate (Demo)', score: `${passed}/${totalTests}`, weight: '60%', notes: evalRes.notice },
+              { criterion: 'Code Structure & Comments', score: `${hasDoc}/100`, weight: '40%', notes: 'Checked function definition, returns, and docstrings/comments.' },
+            ],
+            strengths: passed === totalTests ? ['Passed all demo test cases'] : ['Submitted structured Python function'],
+            weaknesses: passed < totalTests ? ['Some test cases failed or logic incomplete'] : [],
+            next_steps: ['Review detailed rubric breakdown', 'Proceed to next adaptive challenge or roadmap task'],
+          };
+          state.attempts.push(attempt);
+          state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: overall });
+          await maybeIssueDemoCredential(state, attempt);
+          persist(state);
+          return { id: attempt.id, result: attempt };
+        }
+      );
+      showToast('Coding assessment evaluated!', 'success');
+      window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.id || res.attempt_id)}`;
+    } catch (err) {
+      showToast(err.message || 'Submission failed.', 'error');
+      btn.disabled = false;
+      btn.textContent = 'Submit Solution';
+    }
   });
 }
 
-function mountCaseStudyPane(assessment) {
+function mountCaseStudyPane(assessment, question) {
   const pane = document.getElementById('workspace-interactive-pane');
+  const langUsed = getCurrentUser()?.preferred_language || getPreferredLanguage();
+  const clientRequestId = makeClientRequestId();
+
   pane.innerHTML = `
     <form id="case-study-form" class="space-y-4">
       <p class="text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg p-3" data-i18n="assess_case_prompt"></p>
@@ -463,67 +644,107 @@ function mountCaseStudyPane(assessment) {
         <label class="block text-xs font-semibold text-slate-700 mb-1">3. Proposed Solution & Architectural Justification</label>
         <textarea id="cs-solution" rows="3" required placeholder="Describe the concrete fix, trade-offs, and verification plan..." class="w-full rounded-lg border border-slate-300 p-3 text-sm"></textarea>
       </div>
-      <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700" data-i18n="assess_submit_btn">Submit for Evaluation</button>
+      <div class="flex gap-2">
+        <button type="button" id="cs-save-draft" class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100">Save Draft</button>
+        <button type="submit" id="cs-submit-btn" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700" data-i18n="assess_submit_btn">Submit for Evaluation</button>
+      </div>
     </form>
   `;
 
+  const buildAnswer = () => {
+    const r = document.getElementById('cs-root').value.trim();
+    const a = document.getElementById('cs-approach').value.trim();
+    const s = document.getElementById('cs-solution').value.trim();
+    return `Root Cause:\n${r}\n\nDiagnostic Approach:\n${a}\n\nProposed Solution:\n${s}`;
+  };
+
+  document.getElementById('cs-save-draft').addEventListener('click', async () => {
+    const submitted_answer = buildAnswer();
+    saveLocalDraft(assessment.id, { submitted_answer });
+    if (assessment._backend) {
+      try {
+        await apiRequest(ENDPOINTS.submissionDraft, {
+          method: 'POST',
+          body: { assessment: assessment.id, question: question?.id || null, submitted_answer, language_used: langUsed, client_request_id: clientRequestId },
+        });
+        showToast('Case study draft synced!', 'success');
+        return;
+      } catch {}
+    }
+    showToast('Draft saved locally.', 'info');
+  });
+
   document.getElementById('case-study-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const payload = {
-      category: 'case_study',
-      root_cause: document.getElementById('cs-root').value.trim(),
-      approach: document.getElementById('cs-approach').value.trim(),
-      solution: document.getElementById('cs-solution').value.trim(),
-    };
-    const res = await apiRequest(
-      ENDPOINTS.assessmentSubmit(assessment.id),
-      { method: 'POST', body: payload },
-      async (state, persist) => {
-        const combined = `${payload.root_cause} ${payload.approach} ${payload.solution}`;
-        const evalOut = evaluateTextByRubric(combined, assessment.rubric_keywords || []);
-        const level = getSkillLevel(evalOut.total, state.thresholds);
-        const attempt = {
-          id: `att-${Date.now()}`,
-          learner_id: getCurrentUser()?.id || 'usr-learner-01',
-          assessment_id: assessment.id,
-          assessment_title: assessment.title,
-          category: 'case_study',
-          skill_name: assessment.skill_name,
-          submitted_at: new Date().toISOString(),
-          overall_score: evalOut.total,
-          skill_level: level,
-          evaluation_mode: 'rule_based_demo',
-          verification_status: 'Rule-Based Rubric Demo (No LLM Key Required)',
-          criteria: {
-            correctness: evalOut.total,
-            logical_reasoning: Math.min(96, evalOut.total + 4),
-            problem_solving: evalOut.total,
-            code_quality: null,
-            explanation_quality: Math.max(25, evalOut.total - 3),
+    const submitted_answer = buildAnswer();
+    const btn = document.getElementById('cs-submit-btn');
+    btn.disabled = true;
+    btn.textContent = 'Evaluating...';
+    try {
+      const res = await apiRequest(
+        ENDPOINTS.submissions,
+        {
+          method: 'POST',
+          body: {
+            assessment: assessment.id,
+            question: question?.id || null,
+            submitted_answer,
+            submitted_code: '',
+            language_used: langUsed,
+            client_request_id: clientRequestId,
           },
-          rubric_breakdown: [
-            { criterion: 'Key Technical Concepts Covered', score: `${evalOut.matched.length}/${(assessment.rubric_keywords || []).length} concepts`, weight: '60%', notes: `Detected: ${evalOut.matched.join(', ') || 'none'}` },
-            { criterion: 'Reasoning & Justification Depth', score: `${evalOut.words} words`, weight: '40%', notes: 'Evaluated structural clarity of root cause, approach, and trade-offs.' },
-          ],
-          strengths: evalOut.matched.length ? [`Identified key concepts: ${evalOut.matched.join(', ')}`] : ['Submitted structured engineering response'],
-          weaknesses: evalOut.total < 75 ? ['Expand on query profiling, indexing, and measurable verification trade-offs'] : [],
-          next_steps: ['Check SQL & Query Profiling tasks in your Learning Roadmap'],
-        };
-        state.attempts.push(attempt);
-        state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: evalOut.total });
-        await maybeIssueDemoCredential(state, attempt);
-        persist(state);
-        return { attempt_id: attempt.id, result: attempt };
-      }
-    );
-    showToast('Case study evaluated!', 'success');
-    window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.attempt_id)}`;
+        },
+        async (state, persist) => {
+          const evalOut = evaluateTextByRubric(submitted_answer, assessment.rubric_keywords || []);
+          const level = getSkillLevel(evalOut.total, state.thresholds);
+          const attempt = {
+            id: `att-${Date.now()}`,
+            learner_id: getCurrentUser()?.id || 'usr-learner-01',
+            assessment_id: assessment.id,
+            assessment_title: assessment.title,
+            category: 'case_study',
+            skill_name: assessment.skill_name,
+            submitted_at: new Date().toISOString(),
+            overall_score: evalOut.total,
+            skill_level: level,
+            evaluation_mode: 'demo_rule_based',
+            verification_status: 'Rule-Based Rubric Demo',
+            criteria: {
+              correctness: evalOut.total,
+              logical_reasoning: Math.min(96, evalOut.total + 4),
+              problem_solving: evalOut.total,
+              code_quality: null,
+              explanation_quality: Math.max(25, evalOut.total - 3),
+            },
+            rubric_breakdown: [
+              { criterion: 'Key Technical Concepts Covered', score: `${evalOut.matched.length}/${(assessment.rubric_keywords || []).length} concepts`, weight: '60%', notes: `Detected: ${evalOut.matched.join(', ') || 'none'}` },
+              { criterion: 'Reasoning & Justification Depth', score: `${evalOut.words} words`, weight: '40%', notes: 'Evaluated structural clarity of root cause, approach, and trade-offs.' },
+            ],
+            strengths: evalOut.matched.length ? [`Identified key concepts: ${evalOut.matched.join(', ')}`] : ['Submitted structured engineering response'],
+            weaknesses: evalOut.total < 75 ? ['Expand on profiling, root cause evidence, and trade-offs'] : [],
+            next_steps: ['Check related tasks in your Learning Roadmap'],
+          };
+          state.attempts.push(attempt);
+          state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: evalOut.total });
+          await maybeIssueDemoCredential(state, attempt);
+          persist(state);
+          return { id: attempt.id, result: attempt };
+        }
+      );
+      showToast('Case study evaluated!', 'success');
+      window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.id || res.attempt_id)}`;
+    } catch (err) {
+      showToast(err.message || 'Submission failed.', 'error');
+      btn.disabled = false;
+      btn.textContent = 'Submit for Evaluation';
+    }
   });
 }
 
-function mountVoicePane(assessment) {
+function mountVoicePane(assessment, question) {
   const pane = document.getElementById('workspace-interactive-pane');
   const hasSpeechApi = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const langUsed = getCurrentUser()?.preferred_language || getPreferredLanguage();
 
   pane.innerHTML = `
     <div class="space-y-4">
@@ -531,25 +752,21 @@ function mountVoicePane(assessment) {
       <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
         <strong>Speech-to-Text Notice:</strong> ${
           hasSpeechApi
-            ? 'Browser Web Speech API live preview is available here. If backend STT service is unconfigured, audio is stored and fallback transcript notes are used.'
-            : 'Browser Web Speech API is unavailable here. Transcription requires a configured backend Speech-to-Text service; you can still record/preview audio and add optional transcript notes.'
+            ? 'Browser Web Speech API live preview is available here. The transcript is submitted to the backend rubric evaluator (accent & fluency are never penalized).'
+            : 'Browser Web Speech API is unavailable here. Type your explanation summary below to submit for rubric evaluation.'
         }
       </div>
-
       <div class="flex flex-wrap items-center gap-3">
         <button type="button" id="voice-rec-btn" class="px-4 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700">● Start Recording</button>
         <button type="button" id="voice-stop-btn" disabled class="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 disabled:opacity-40">■ Stop</button>
         <span id="voice-status" class="text-xs font-medium text-slate-500">Idle</span>
       </div>
-
       <audio id="voice-preview" controls class="hidden w-full"></audio>
-
       <div>
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Transcription Preview / Fallback Notes</label>
-        <textarea id="voice-transcript" rows="4" placeholder="Live speech transcription appears here when supported, or type a summary if STT is unconfigured..." class="w-full rounded-lg border border-slate-300 p-3 text-sm"></textarea>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Transcription Preview / Explanation Text</label>
+        <textarea id="voice-transcript" rows="4" placeholder="Live speech transcription appears here when supported..." class="w-full rounded-lg border border-slate-300 p-3 text-sm"></textarea>
       </div>
-
-      <button type="button" id="submit-voice-btn" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Submit Voice Assessment</button>
+      <button type="button" id="submit-voice-btn" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Submit Voice Explanation</button>
     </div>
   `;
 
@@ -566,9 +783,7 @@ function mountVoicePane(assessment) {
       recordedBlob = null;
       liveTranscript = '';
       mediaRecorder = new MediaRecorder(stream);
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunks.push(e.data);
-      };
+      mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
       mediaRecorder.onstop = () => {
         recordedBlob = new Blob(audioChunks, { type: 'audio/webm' });
         audioEl.src = URL.createObjectURL(recordedBlob);
@@ -584,28 +799,23 @@ function mountVoicePane(assessment) {
         speechRecognition.interimResults = true;
         speechRecognition.onresult = (event) => {
           let txt = '';
-          for (let i = 0; i < event.results.length; i++) {
-            txt += event.results[i][0].transcript + ' ';
-          }
+          for (let i = 0; i < event.results.length; i++) txt += event.results[i][0].transcript + ' ';
           liveTranscript = txt.trim();
           transcriptEl.value = liveTranscript;
         };
         speechRecognition.start();
       }
-
       recBtn.disabled = true;
       stopBtn.disabled = false;
       statusEl.textContent = 'Recording...';
     } catch {
-      showToast('Microphone permission denied or unavailable. You can still test fallback notes.', 'warning');
+      showToast('Microphone permission denied or unavailable. Type your explanation instead.', 'warning');
     }
   });
 
   stopBtn.addEventListener('click', () => {
     if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
-    if (speechRecognition) {
-      try { speechRecognition.stop(); } catch {}
-    }
+    if (speechRecognition) { try { speechRecognition.stop(); } catch {} }
     recBtn.disabled = false;
     stopBtn.disabled = true;
     statusEl.textContent = 'Recording ready for preview';
@@ -613,22 +823,24 @@ function mountVoicePane(assessment) {
 
   document.getElementById('submit-voice-btn').addEventListener('click', async () => {
     const transcript = transcriptEl.value.trim();
-    if (!recordedBlob && !transcript) {
-      return showToast('Please record an audio explanation (or provide transcript notes if microphone/STT is unavailable).', 'warning');
+    if (!transcript) {
+      return showToast('Please provide a transcript or speak with live transcription enabled before submitting.', 'warning');
     }
-    const formData = new FormData();
-    formData.append('category', 'voice');
-    formData.append('transcript', transcript);
-    if (recordedBlob) formData.append('audio', recordedBlob, 'explanation.webm');
-
     const res = await apiRequest(
-      ENDPOINTS.assessmentSubmit(assessment.id),
-      { method: 'POST', body: formData, isFormData: true },
+      ENDPOINTS.submissions,
+      {
+        method: 'POST',
+        body: {
+          assessment: assessment.id,
+          question: question?.id || null,
+          submitted_answer: transcript,
+          submitted_code: '',
+          language_used: langUsed,
+          client_request_id: makeClientRequestId(),
+        },
+      },
       async (state, persist) => {
-        const hasText = transcript.length > 0;
-        const evalOut = hasText
-          ? evaluateTextByRubric(transcript, assessment.rubric_keywords || [])
-          : { total: 35, matched: [], words: 0 };
+        const evalOut = evaluateTextByRubric(transcript, assessment.rubric_keywords || []);
         const level = getSkillLevel(evalOut.total, state.thresholds);
         const attempt = {
           id: `att-${Date.now()}`,
@@ -640,32 +852,21 @@ function mountVoicePane(assessment) {
           submitted_at: new Date().toISOString(),
           overall_score: evalOut.total,
           skill_level: level,
-          evaluation_mode: 'rule_based_demo',
-          verification_status: hasText ? 'Transcript Demo Evaluator' : 'Audio Captured — Needs Backend STT Service',
-          criteria: {
-            correctness: evalOut.total,
-            logical_reasoning: evalOut.total,
-            problem_solving: evalOut.total,
-            code_quality: null,
-            explanation_quality: evalOut.total,
-          },
-          rubric_breakdown: [
-            { criterion: 'Spoken Concept Coverage', score: `${evalOut.matched.length}/${(assessment.rubric_keywords || []).length}`, weight: '60%', notes: hasText ? `Keywords: ${evalOut.matched.join(', ') || 'none'}` : 'External speech-to-text service required to transcribe audio.' },
-            { criterion: 'Clarity & Structure', score: `${evalOut.words} words`, weight: '40%', notes: recordedBlob ? 'Audio blob captured successfully.' : 'Text fallback used.' },
-          ],
-          strengths: recordedBlob ? ['Audio explanation captured and previewed'] : ['Submitted structured explanation notes'],
-          weaknesses: !hasText ? ['Configure backend Speech-to-Text service for full automated voice transcription'] : [],
-          next_steps: ['Practice explaining HTTP idempotency keys with concrete examples'],
+          evaluation_mode: 'demo_rule_based',
+          verification_status: 'Transcript Demo Evaluator',
+          criteria: { correctness: evalOut.total, logical_reasoning: evalOut.total, problem_solving: evalOut.total, code_quality: null, explanation_quality: evalOut.total },
+          rubric_breakdown: [],
+          strengths: ['Submitted structured explanation'],
+          weaknesses: [],
+          next_steps: ['Review detailed result feedback'],
         };
         state.attempts.push(attempt);
-        state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: evalOut.total });
-        await maybeIssueDemoCredential(state, attempt);
         persist(state);
-        return { attempt_id: attempt.id, result: attempt };
+        return { id: attempt.id, result: attempt };
       }
     );
     showToast('Voice explanation submitted!', 'success');
-    window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.attempt_id)}`;
+    window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.id || res.attempt_id)}`;
   });
 }
 
@@ -682,95 +883,50 @@ function mountMiniProjectPane(assessment) {
         <label class="block text-xs font-semibold text-slate-700 mb-1">Project Description & Architecture</label>
         <textarea id="prj-desc" rows="3" required placeholder="Explain what the project solves, endpoints, and data model..." class="w-full rounded-lg border border-slate-300 p-3 text-sm"></textarea>
       </div>
-      <div>
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Your Personal Contribution</label>
-        <textarea id="prj-contrib" rows="2" required placeholder="Specifically describe what you designed, coded, and tested..." class="w-full rounded-lg border border-slate-300 p-3 text-sm"></textarea>
-      </div>
       <div class="grid sm:grid-cols-2 gap-3">
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1">Repository URL</label>
           <input id="prj-repo" type="url" required placeholder="https://github.com/username/repo" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">Screenshots / Supporting Files</label>
-          <input id="prj-files" type="file" multiple accept=".png,.jpg,.jpeg,.pdf,.txt,.md" class="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-semibold" />
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Evidence File (optional, max 5 MB)</label>
+          <input id="prj-files" type="file" accept=".png,.jpg,.jpeg,.pdf,.txt,.md" class="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-semibold" />
         </div>
       </div>
-      <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Submit Project Evidence</button>
+      <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Save Project to Portfolio</button>
     </form>
   `;
 
   document.getElementById('project-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = document.getElementById('prj-title').value.trim();
-    const desc = document.getElementById('prj-desc').value.trim();
-    const contrib = document.getElementById('prj-contrib').value.trim();
-    const repo = document.getElementById('prj-repo').value.trim();
-    const files = Array.from(document.getElementById('prj-files').files || []);
+    const description = document.getElementById('prj-desc').value.trim();
+    const repository_url = document.getElementById('prj-repo').value.trim();
+    const fileInput = document.getElementById('prj-files');
 
     const fd = new FormData();
-    fd.append('category', 'mini_project');
     fd.append('title', title);
-    fd.append('description', desc);
-    fd.append('contribution', contrib);
-    fd.append('repo_url', repo);
-    files.forEach((f) => fd.append('files', f));
+    fd.append('description', description);
+    fd.append('repository_url', repository_url);
+    if (fileInput.files?.[0]) fd.append('evidence_file', fileInput.files[0]);
 
-    const res = await apiRequest(
-      ENDPOINTS.assessmentSubmit(assessment.id),
-      { method: 'POST', body: fd, isFormData: true },
-      async (state, persist) => {
-        const hasRepo = /^https?:\/\//i.test(repo);
-        const hasFiles = files.length > 0;
-        const textScore = evaluateTextByRubric(`${desc} ${contrib}`, ['api', 'test', 'auth', 'database', 'validation', 'error']).total;
-        const overall = Math.min(92, Math.round(textScore * 0.65 + (hasRepo ? 20 : 0) + (hasFiles ? 15 : 5)));
-        const level = getSkillLevel(overall, state.thresholds);
-
+    try {
+      await apiRequest(ENDPOINTS.projects, { method: 'POST', body: fd, isFormData: true }, (state, persist) => {
         state.projects.unshift({
           id: `prj-${Date.now()}`,
           title,
-          description: desc,
-          contribution: contrib,
-          repo_url: repo,
-          evidence_files: files.map((f) => f.name),
+          description,
+          contribution: description,
+          repo_url: repository_url,
           submitted_at: new Date().toISOString().slice(0, 10),
         });
-
-        const attempt = {
-          id: `att-${Date.now()}`,
-          learner_id: getCurrentUser()?.id || 'usr-learner-01',
-          assessment_id: assessment.id,
-          assessment_title: assessment.title,
-          category: 'mini_project',
-          skill_name: assessment.skill_name,
-          submitted_at: new Date().toISOString(),
-          overall_score: overall,
-          skill_level: level,
-          evaluation_mode: 'rule_based_demo',
-          verification_status: 'Evidence Logged (Pending Independent Code Review)',
-          criteria: {
-            correctness: overall,
-            logical_reasoning: overall,
-            problem_solving: overall,
-            code_quality: hasRepo ? 72 : 45,
-            explanation_quality: textScore,
-          },
-          rubric_breakdown: [
-            { criterion: 'Repository & Supporting Artifacts', score: hasRepo ? 'Repo Linked' : 'Missing', weight: '35%', notes: `Uploaded files: ${files.map((f) => f.name).join(', ') || 'None'}` },
-            { criterion: 'Contribution & Architecture Clarity', score: `${textScore}/100`, weight: '65%', notes: 'Certificates alone are excluded; evaluated technical breakdown.' },
-          ],
-          strengths: ['Provided concrete repository URL and personal engineering contribution'],
-          weaknesses: !hasFiles ? ['Attach screenshots or test output logs for stronger recruiter evidence'] : [],
-          next_steps: ['Verify your portfolio visibility settings before sharing with recruiters'],
-        };
-        state.attempts.push(attempt);
-        state.scoreHistory.push({ date: new Date().toISOString().slice(0, 10), skill: assessment.skill_name, score: overall });
-        await maybeIssueDemoCredential(state, attempt);
         persist(state);
-        return { attempt_id: attempt.id, result: attempt };
-      }
-    );
-    showToast('Mini-project evidence submitted!', 'success');
-    window.location.href = `assessment-result.html?attempt=${encodeURIComponent(res.attempt_id)}`;
+        return { ok: true };
+      });
+      showToast('Project evidence saved to your portfolio!', 'success');
+      window.location.href = 'portfolio.html';
+    } catch (err) {
+      showToast(err.message || 'Could not upload project.', 'error');
+    }
   });
 }

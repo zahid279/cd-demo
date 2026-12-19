@@ -97,7 +97,7 @@
 
   <script type="module">
     import { ENDPOINTS } from './js/config.js';
-    import { apiRequest, showToast } from './js/api.js';
+    import { apiRequest, escapeHtml, showToast, unwrapResults } from './js/api.js';
     import { getCurrentUser, requireAuth, setCurrentUser } from './js/auth.js';
     import { applyTranslations, getPreferredLanguage, setPreferredLanguage } from './js/i18n.js';
     import { renderAppShell } from './js/layout.js';
@@ -106,6 +106,20 @@
     if (!user) throw new Error('Redirecting');
 
     await renderAppShell({ pageTitle: 'Learner Onboarding' });
+
+    const roleSelect = document.getElementById('interested_role');
+    let loadedJobs = [];
+    try {
+      const jobsRes = await apiRequest(ENDPOINTS.jobs, { method: 'GET' }, (state) => state.jobRoles);
+      loadedJobs = unwrapResults(jobsRes);
+      if (loadedJobs.length) {
+        roleSelect.innerHTML = loadedJobs
+          .map((j) => `<option value="${escapeHtml(j.id)}">${escapeHtml(j.title)}</option>`)
+          .join('');
+      }
+    } catch {
+      // Keep fallback options
+    }
 
     const langSelect = document.getElementById('preferred_language');
     const syncLangUI = (lang) => {
@@ -120,16 +134,29 @@
       });
     };
 
-    document.getElementById('display_name').value = user.display_name || user.full_name || '';
-    document.getElementById('education_level').value = user.education_level || '';
-    document.getElementById('interested_role').value = user.interested_role || 'Python Backend Developer';
+    // Hydrate from live profile if available
+    let profileData = null;
+    try {
+      profileData = await apiRequest(ENDPOINTS.profile, { method: 'GET' }, () => user);
+    } catch {
+      profileData = user;
+    }
+
+    document.getElementById('display_name').value = profileData.display_name || user.display_name || user.full_name || '';
+    document.getElementById('education_level').value = profileData.education_level || '';
+    if (profileData.career_interest && loadedJobs.some((j) => String(j.id) === String(profileData.career_interest))) {
+      roleSelect.value = String(profileData.career_interest);
+    } else if (profileData.career_interest_title) {
+      const matched = loadedJobs.find((j) => j.title === profileData.career_interest_title);
+      if (matched) roleSelect.value = String(matched.id);
+    }
     document.getElementById('current_skills').value = (user.self_declared_skills || []).join(', ');
-    document.getElementById('learning_goals').value = user.learning_goals || '';
+    document.getElementById('learning_goals').value = profileData.bio || user.learning_goals || '';
     document.querySelectorAll('#lang-chips input').forEach((cb) => {
       if ((user.known_languages || []).includes(cb.value)) cb.checked = true;
     });
 
-    syncLangUI(user.preferred_language || getPreferredLanguage());
+    syncLangUI(profileData.preferred_language || user.preferred_language || getPreferredLanguage());
 
     document.querySelectorAll('[data-lang-btn]').forEach((btn) => {
       btn.addEventListener('click', () => syncLangUI(btn.getAttribute('data-lang-btn')));
@@ -137,41 +164,64 @@
     langSelect.addEventListener('change', () => syncLangUI(langSelect.value));
 
     async function saveOnboarding(skippedOptional = false) {
+      const selectedRoleRaw = roleSelect.value;
+      const numericRoleId = /^\d+$/.test(selectedRoleRaw) ? Number(selectedRoleRaw) : null;
+      const matchedJob = loadedJobs.find((j) => String(j.id) === String(selectedRoleRaw));
+      const knownLangs = skippedOptional
+        ? []
+        : Array.from(document.querySelectorAll('#lang-chips input:checked')).map((el) => el.value);
+      const selfSkills = skippedOptional
+        ? []
+        : document.getElementById('current_skills').value
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+      const goalsText = skippedOptional ? '' : document.getElementById('learning_goals').value.trim();
+
+      const bioParts = [];
+      if (goalsText) bioParts.push(goalsText);
+      if (knownLangs.length) bioParts.push(`Known languages: ${knownLangs.join(', ')}`);
+      if (selfSkills.length) bioParts.push(`Self-declared: ${selfSkills.join(', ')}`);
+
       const payload = {
         display_name: document.getElementById('display_name').value.trim() || user.full_name,
         education_level: skippedOptional ? '' : document.getElementById('education_level').value,
-        interested_role: document.getElementById('interested_role').value,
         preferred_language: langSelect.value,
-        known_languages: skippedOptional
-          ? []
-          : Array.from(document.querySelectorAll('#lang-chips input:checked')).map((el) => el.value),
-        current_skills: skippedOptional
-          ? []
-          : document.getElementById('current_skills').value
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean),
-        learning_goals: skippedOptional ? '' : document.getElementById('learning_goals').value.trim(),
-        skipped_optional: skippedOptional,
+        career_interest: numericRoleId,
+        career_interest_text: matchedJob ? matchedJob.title : selectedRoleRaw,
+        bio: bioParts.join('\n'),
       };
 
       const res = await apiRequest(
-        ENDPOINTS.onboarding,
+        ENDPOINTS.profile,
         { method: 'PATCH', body: payload },
         (state, persist) => {
           const updated = {
             ...getCurrentUser(),
             ...payload,
-            self_declared_skills: payload.current_skills,
+            interested_role: payload.career_interest_text,
+            self_declared_skills: selfSkills,
+            known_languages: knownLangs,
+            learning_goals: goalsText,
             onboarding_completed: true,
           };
-          state.roadmap.target_role = payload.interested_role;
+          state.roadmap.target_role = payload.career_interest_text;
           persist(state);
-          return { user: updated };
+          return updated;
         }
       );
 
-      setCurrentUser(res.user || { ...user, ...payload, self_declared_skills: payload.current_skills, onboarding_completed: true });
+      setCurrentUser({
+        ...user,
+        ...(res?.id ? res : {}),
+        display_name: payload.display_name,
+        preferred_language: payload.preferred_language,
+        interested_role: res?.career_interest_title || payload.career_interest_text,
+        self_declared_skills: selfSkills,
+        known_languages: knownLangs,
+        learning_goals: goalsText,
+        onboarding_completed: true,
+      });
       showToast('Onboarding saved!', 'success');
       window.location.href = 'dashboard.html';
     }

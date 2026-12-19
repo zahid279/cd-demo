@@ -15,18 +15,18 @@
     <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-4xl w-full mx-auto space-y-6">
       <div>
         <h1 class="text-2xl font-extrabold text-slate-900">Account & Platform Settings</h1>
-        <p class="mt-1 text-sm text-slate-600">Manage profile details, password, language preference, privacy, notifications, and backend connectivity.</p>
+        <p class="mt-1 text-sm text-slate-600">Manage profile details, language, visibility, accessibility accommodations, password, and API connection.</p>
       </div>
 
-      <!-- Profile & Language -->
+      <!-- Profile & Language (Learners) -->
       <form id="profile-form" class="sp-card p-6 space-y-4">
-        <h2 class="text-base font-bold text-slate-900">Profile & Preferred Language</h2>
+        <h2 id="profile-card-title" class="text-base font-bold text-slate-900">Profile & Preferred Language</h2>
         <div class="grid sm:grid-cols-2 gap-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">Display Name</label>
+            <label id="name-label" class="block text-xs font-semibold text-slate-700 mb-1">Display Name</label>
             <input id="set-name" type="text" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </div>
-          <div>
+          <div id="lang-wrapper">
             <label class="block text-xs font-semibold text-slate-700 mb-1">Preferred Language</label>
             <select id="set-lang" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
               <option value="en">English</option>
@@ -38,18 +38,28 @@
           <label class="block text-xs font-semibold text-slate-700 mb-1">Email</label>
           <input id="set-email" type="email" disabled class="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-500" />
         </div>
-        <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Save Profile & Language</button>
+        <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Save Profile</button>
       </form>
 
-      <!-- Privacy & Public Profile Controls -->
+      <!-- Privacy & Accommodations (Learners only) -->
       <form id="privacy-form" class="sp-card p-6 space-y-4">
-        <h2 class="text-base font-bold text-slate-900">Privacy & Notification Preferences</h2>
-        <div class="space-y-2.5 text-xs">
-          <label class="flex items-center gap-2.5 cursor-pointer"><input id="set-public" type="checkbox" class="rounded text-indigo-600" /><span>Make my Skill Portfolio discoverable to verified recruiters</span></label>
-          <label class="flex items-center gap-2.5 cursor-pointer"><input id="set-notif-results" type="checkbox" class="rounded text-indigo-600" /><span>Notify me when assessment evaluations finish</span></label>
-          <label class="flex items-center gap-2.5 cursor-pointer"><input id="set-notif-roadmap" type="checkbox" class="rounded text-indigo-600" /><span>Weekly learning roadmap reminders</span></label>
+        <h2 class="text-base font-bold text-slate-900">Privacy & Accessibility Accommodations</h2>
+        <div class="grid sm:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Profile Visibility</label>
+            <select id="set-visibility" class="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white">
+              <option value="public">Public (Link + Recruiters)</option>
+              <option value="recruiters">Recruiters Only</option>
+              <option value="private">Private (Hidden from search)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Extra Time Accommodation (%)</label>
+            <input id="set-extra-time" type="number" min="0" max="100" value="0" class="w-full rounded-lg border border-slate-300 px-3 py-2" />
+            <p class="text-[11px] text-slate-500 mt-1">Applied automatically when starting assessments.</p>
+          </div>
         </div>
-        <button type="submit" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600">Save Preferences</button>
+        <button type="submit" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600">Save Privacy & Accommodations</button>
       </form>
 
       <!-- Change Password -->
@@ -63,13 +73,13 @@
         <button type="submit" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-100">Update Password</button>
       </form>
 
-      <!-- Backend / Demo Mode Controls & Logout -->
+      <!-- Backend Connection & Logout -->
       <div class="sp-card p-6 space-y-4">
         <h2 class="text-base font-bold text-slate-900">Django API Connection & Session</h2>
         <div class="flex flex-col sm:flex-row gap-2">
           <input id="set-api-url" type="url" class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
           <button id="save-api-url" type="button" class="px-4 py-2 rounded-lg bg-slate-800 text-white text-xs font-semibold">Save API URL</button>
-          <button id="reset-demo-btn" type="button" class="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold">Reset Demo Data</button>
+          <button id="reset-demo-btn" type="button" class="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold">Reset Offline Demo Data</button>
         </div>
         <div class="pt-3 border-t border-slate-200 flex items-center justify-between">
           <span class="text-xs text-slate-500">End your current SkillProof AI session on this device.</span>
@@ -81,7 +91,7 @@
 
   <script type="module">
     import { ENDPOINTS, getApiBaseUrl, setApiBaseUrl } from './js/config.js';
-    import { apiRequest, showToast } from './js/api.js';
+    import { apiRequest, setDemoModeForced, showToast } from './js/api.js';
     import { logoutUser, requireAuth, setCurrentUser } from './js/auth.js';
     import { resetDemoState } from './js/demo-data.js';
     import { setPreferredLanguage } from './js/i18n.js';
@@ -91,36 +101,71 @@
     if (!user) throw new Error('Redirecting');
     await renderAppShell({ activePage: 'settings.html', pageTitle: 'Settings' });
 
-    document.getElementById('set-name').value = user.display_name || user.full_name || '';
-    document.getElementById('set-lang').value = user.preferred_language || 'en';
     document.getElementById('set-email').value = user.email || '';
-    document.getElementById('set-public').checked = user.privacy?.is_public ?? true;
-    document.getElementById('set-notif-results').checked = user.notifications?.assessment_results ?? true;
-    document.getElementById('set-notif-roadmap').checked = user.notifications?.roadmap_reminders ?? true;
     document.getElementById('set-api-url').value = getApiBaseUrl();
+
+    if (user.role === 'learner') {
+      try {
+        const p = await apiRequest(ENDPOINTS.profile, { method: 'GET' });
+        document.getElementById('set-name').value = p.display_name || user.display_name || '';
+        document.getElementById('set-lang').value = p.preferred_language || 'en';
+        document.getElementById('set-visibility').value = p.profile_visibility || 'public';
+        document.getElementById('set-extra-time').value = p.accessibility_accommodations?.extra_time_percent ?? 0;
+      } catch {
+        document.getElementById('set-name').value = user.display_name || user.full_name || '';
+        document.getElementById('set-lang').value = user.preferred_language || 'en';
+      }
+    } else if (user.role === 'recruiter') {
+      document.getElementById('profile-card-title').textContent = 'Company Profile';
+      document.getElementById('name-label').textContent = 'Company Name';
+      document.getElementById('lang-wrapper').classList.add('hidden');
+      document.getElementById('privacy-form').classList.add('hidden');
+      try {
+        const p = await apiRequest(ENDPOINTS.recruiterProfile, { method: 'GET' });
+        document.getElementById('set-name').value = p.company_name || user.company_name || '';
+      } catch {
+        document.getElementById('set-name').value = user.company_name || user.display_name || '';
+      }
+    } else {
+      document.getElementById('profile-form').classList.add('hidden');
+      document.getElementById('privacy-form').classList.add('hidden');
+    }
 
     document.getElementById('profile-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const display_name = document.getElementById('set-name').value.trim();
-      const preferred_language = document.getElementById('set-lang').value;
-      await apiRequest(ENDPOINTS.settings, { method: 'PATCH', body: { display_name, preferred_language } }, () => ({ ok: true }));
-      user = { ...user, display_name, full_name: display_name, preferred_language };
-      setCurrentUser(user);
-      setPreferredLanguage(preferred_language);
-      showToast('Profile and language updated!', 'success');
+      try {
+        if (user.role === 'learner') {
+          const display_name = document.getElementById('set-name').value.trim();
+          const preferred_language = document.getElementById('set-lang').value;
+          await apiRequest(ENDPOINTS.profile, { method: 'PATCH', body: { display_name, preferred_language } });
+          user = { ...user, display_name, full_name: display_name, preferred_language };
+          setCurrentUser(user);
+          setPreferredLanguage(preferred_language);
+        } else if (user.role === 'recruiter') {
+          const company_name = document.getElementById('set-name').value.trim();
+          await apiRequest(ENDPOINTS.recruiterProfile, { method: 'PATCH', body: { company_name } });
+          user = { ...user, company_name, display_name: company_name };
+          setCurrentUser(user);
+        }
+        showToast('Profile saved!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Could not save profile.', 'error');
+      }
     });
 
     document.getElementById('privacy-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const privacy = { ...(user.privacy || {}), is_public: document.getElementById('set-public').checked, share_with_recruiters: document.getElementById('set-public').checked };
-      const notifications = {
-        assessment_results: document.getElementById('set-notif-results').checked,
-        roadmap_reminders: document.getElementById('set-notif-roadmap').checked,
-      };
-      await apiRequest(ENDPOINTS.settings, { method: 'PATCH', body: { privacy, notifications } }, () => ({ ok: true }));
-      user = { ...user, privacy, notifications };
-      setCurrentUser(user);
-      showToast('Privacy & notification settings saved.', 'success');
+      try {
+        const profile_visibility = document.getElementById('set-visibility').value;
+        const extra_time_percent = Math.max(0, Math.min(100, Number(document.getElementById('set-extra-time').value) || 0));
+        await apiRequest(ENDPOINTS.profile, {
+          method: 'PATCH',
+          body: { profile_visibility, accessibility_accommodations: { extra_time_percent } },
+        });
+        showToast('Privacy & accommodations saved!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Could not save privacy settings.', 'error');
+      }
     });
 
     document.getElementById('password-form').addEventListener('submit', async (e) => {
@@ -129,12 +174,20 @@
       const new_password = document.getElementById('pw-new').value;
       const confirm_password = document.getElementById('pw-confirm').value;
       if (new_password !== confirm_password) return showToast('New passwords do not match.', 'error');
-      await apiRequest(ENDPOINTS.changePassword, { method: 'POST', body: { current_password, new_password, confirm_password } }, () => ({ detail: 'Demo Mode: Password change simulated.' }));
-      e.target.reset();
-      showToast('Password updated!', 'success');
+      try {
+        await apiRequest(ENDPOINTS.changePassword, {
+          method: 'POST',
+          body: { current_password, new_password, confirm_password },
+        });
+        e.target.reset();
+        showToast('Password updated!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Could not update password.', 'error');
+      }
     });
 
     document.getElementById('save-api-url').addEventListener('click', async () => {
+      setDemoModeForced(false);
       setApiBaseUrl(document.getElementById('set-api-url').value);
       await refreshConnectionBadge();
       showToast('API URL saved.', 'info');
@@ -142,7 +195,7 @@
 
     document.getElementById('reset-demo-btn').addEventListener('click', () => {
       resetDemoState();
-      showToast('Demo state reset to defaults.', 'success');
+      showToast('Offline demo state reset to defaults.', 'success');
     });
 
     document.getElementById('settings-logout-btn').addEventListener('click', logoutUser);

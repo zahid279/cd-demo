@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .views import CsrfTokenView, LoginView, LogoutView, MeView, RefreshTokenView, RegisterView
+from .views import ChangePasswordView, CsrfTokenView, LoginView, LogoutView, MeView, RefreshTokenView, RegisterView
 
 urlpatterns = [
     path("auth/csrf/", CsrfTokenView.as_view(), name="auth-csrf"),
@@ -9,4 +9,5 @@ urlpatterns = [
     path("auth/refresh/", RefreshTokenView.as_view(), name="auth-refresh"),
     path("auth/logout/", LogoutView.as_view(), name="auth-logout"),
     path("auth/me/", MeView.as_view(), name="auth-me"),
+    path("auth/change-password/", ChangePasswordView.as_view(), name="auth-change-password"),
 ]

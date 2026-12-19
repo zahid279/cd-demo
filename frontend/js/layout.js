@@ -175,8 +175,9 @@ export async function refreshConnectionBadge() {
 
   const health = await checkBackendHealth();
   if (health.reachable) {
+    const aiTag = health.ai_mode === 'live' ? 'AI Live' : 'Rule-Based AI';
     pill.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border border-emerald-200 bg-emerald-50 text-emerald-800';
-    pill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Live Django API';
+    pill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Live Django API · ${aiTag}`;
     banner?.classList.add('hidden');
   } else {
     pill.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border border-amber-200 bg-amber-50 text-amber-800';

@@ -86,6 +86,18 @@ class UserSummarySerializer(serializers.ModelSerializer):
         return profile.preferred_language if profile else "en"
 
 
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, min_length=8)
+    confirm_password = serializers.CharField(write_only=True, min_length=8)
+
+    def validate(self, attrs):
+        if attrs["new_password"] != attrs["confirm_password"]:
+            raise serializers.ValidationError({"confirm_password": ["New passwords do not match."]})
+        validate_password(attrs["new_password"])
+        return attrs
+
+
 class AuditLogSerializer(serializers.ModelSerializer):
     user_email = serializers.EmailField(source="user.email", read_only=True, default=None)
 

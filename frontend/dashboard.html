@@ -59,35 +59,45 @@
 
   <script type="module">
     import { ENDPOINTS } from './js/config.js';
-    import { apiRequest, escapeHtml, formatDate, getSkillLevel, levelBadgeClass } from './js/api.js';
-    import { requireAuth } from './js/auth.js';
+    import { apiRequest, difficultyLabel, escapeHtml, formatDate, getSkillLevel, levelBadgeClass, showToast, unwrapResults } from './js/api.js';
+    import { requireAuth, setCurrentUser } from './js/auth.js';
     import { renderAppShell } from './js/layout.js';
 
     const user = requireAuth(['learner']);
     if (!user) throw new Error('Redirecting');
     await renderAppShell({ activePage: 'dashboard.html', pageTitle: 'Learner Dashboard' });
 
-    document.getElementById('welcome-heading').textContent = `Welcome, ${user.display_name || user.full_name}`;
-    document.getElementById('welcome-sub').textContent = `Target Role: ${user.interested_role || 'Python Backend Developer'} • Language: ${user.preferred_language === 'kn' ? 'ಕನ್ನಡ (Kannada)' : 'English'}`;
+    function buildDemoDashboard(state) {
+      const attempts = state.attempts || [];
+      const uniqueSkills = new Map();
+      attempts.forEach((a) => uniqueSkills.set(a.skill_name, a.overall_score));
+      const scores = Array.from(uniqueSkills.values());
+      const overall = scores.length ? Math.round(scores.reduce((s, n) => s + n, 0) / scores.length) : 0;
 
-    const data = await apiRequest(
-      ENDPOINTS.learnerDashboard,
-      { method: 'GET' },
-      (state) => {
-        const attempts = state.attempts || [];
-        const uniqueSkills = new Map();
-        attempts.forEach((a) => uniqueSkills.set(a.skill_name, a.overall_score));
-        const scores = Array.from(uniqueSkills.values());
-        const overall = scores.length ? Math.round(scores.reduce((s, n) => s + n, 0) / scores.length) : 0;
+      const allTasks = state.roadmap.weeks.flatMap((w) => w.tasks);
+      const doneTasks = allTasks.filter((t) => t.completed).length;
+      const roadmapPct = allTasks.length ? Math.round((doneTasks / allTasks.length) * 100) : 0;
 
-        const allTasks = state.roadmap.weeks.flatMap((w) => w.tasks);
-        const doneTasks = allTasks.filter((t) => t.completed).length;
-        const roadmapPct = allTasks.length ? Math.round((doneTasks / allTasks.length) * 100) : 0;
+      const completedIds = new Set(attempts.map((a) => a.assessment_id));
+      const nextChallenge = state.assessments.find((a) => !completedIds.has(a.id)) || state.assessments[0];
 
-        const completedIds = new Set(attempts.map((a) => a.assessment_id));
-        const nextChallenge = state.assessments.find((a) => !completedIds.has(a.id)) || state.assessments[0];
-
-        const roles = state.jobRoles.map((role) => {
+      return {
+        overall_score: overall,
+        overall_level: getSkillLevel(overall, state.thresholds),
+        assessments_completed: attempts.length,
+        skills_demonstrated_count: uniqueSkills.size,
+        roadmap_progress_pct: roadmapPct,
+        credentials_count: state.credentials.filter((c) => c.status === 'valid').length,
+        recommended_challenge: nextChallenge
+          ? {
+              id: nextChallenge.id,
+              title: nextChallenge.title,
+              skill_name: nextChallenge.skill_name,
+              difficulty: nextChallenge.difficulty,
+              duration: nextChallenge.time_estimate,
+            }
+          : null,
+        recommended_roles: state.jobRoles.map((role) => {
           const reqs = role.required_skills || [];
           const met = reqs.filter((r) => (uniqueSkills.get(r.name) || 0) >= r.min_score).length;
           return {
@@ -96,56 +106,186 @@
             matched: met,
             total: reqs.length,
           };
+        }),
+        recent_activity: attempts
+          .slice()
+          .reverse()
+          .slice(0, 5)
+          .map((a) => ({
+            title: a.assessment_title,
+            skill: a.skill_name,
+            score: a.overall_score,
+            level: a.skill_level,
+            date: a.submitted_at,
+            attempt_id: a.id,
+          })),
+        charts: {
+          skill_progress: {
+            labels: state.scoreHistory.map((h) => h.date),
+            values: state.scoreHistory.map((h) => h.score),
+          },
+          skill_distribution: {
+            labels: Array.from(uniqueSkills.keys()),
+            values: Array.from(uniqueSkills.values()),
+          },
+          learning_progress: {
+            labels: state.roadmap.weeks.map((w) => `Week ${w.week_number}`),
+            values: state.roadmap.weeks.map((w) => {
+              const t = w.tasks.length || 1;
+              return Math.round((w.tasks.filter((x) => x.completed).length / t) * 100);
+            }),
+          },
+        },
+        target_role: user.interested_role || 'Python Backend Developer',
+        display_name: user.display_name || user.full_name,
+        preferred_language: user.preferred_language || 'en',
+      };
+    }
+
+    let data;
+    try {
+      const raw = await apiRequest(ENDPOINTS.learnerDashboard, { method: 'GET' }, buildDemoDashboard);
+
+      // Live Django backend response shape has `stats`, `skills`, `recent_results`, `profile`
+      if (raw?.stats) {
+        const profile = raw.profile || {};
+        setCurrentUser({
+          ...user,
+          display_name: profile.display_name || user.display_name,
+          preferred_language: profile.preferred_language || user.preferred_language,
+          interested_role: profile.career_interest_title || profile.career_interest_text || user.interested_role,
+          is_demo: profile.is_demo,
         });
 
-        return {
-          overall_score: overall,
-          overall_level: getSkillLevel(overall, state.thresholds),
-          assessments_completed: attempts.length,
-          skills_demonstrated_count: uniqueSkills.size,
-          roadmap_progress_pct: roadmapPct,
-          credentials_count: state.credentials.filter((c) => c.status === 'valid').length,
-          recommended_challenge: nextChallenge,
-          recommended_roles: roles,
-          recent_activity: attempts
-            .slice()
-            .reverse()
-            .slice(0, 5)
-            .map((a) => ({
-              title: a.assessment_title,
-              skill: a.skill_name,
-              score: a.overall_score,
-              level: a.skill_level,
-              date: a.submitted_at,
-              attempt_id: a.id,
-            })),
+        // Fetch assessments & roadmap in parallel to enrich recommended challenge and weekly chart
+        const [asmRes, roadmapRes] = await Promise.all([
+          apiRequest(ENDPOINTS.assessments, { method: 'GET' }).catch(() => ({ results: [] })),
+          apiRequest(ENDPOINTS.roadmap, { method: 'GET' }).catch(() => ({ roadmap: null })),
+        ]);
+        const assessments = unwrapResults(asmRes);
+        const recentTitles = new Set((raw.recent_results || []).map((r) => r.assessment_title));
+        const nextAsm = assessments.find((a) => !recentTitles.has(a.title)) || assessments[0] || null;
+
+        // Flatten historical points sorted chronologically
+        const allHistory = [];
+        (raw.skills || []).forEach((sk) => {
+          (sk.history || []).forEach((h) => {
+            allHistory.push({
+              date: formatDate(h.assessment_date),
+              rawDate: h.assessment_date,
+              score: Number(h.score),
+            });
+          });
+        });
+        allHistory.sort((a, b) => new Date(a.rawDate) - new Date(b.rawDate));
+
+        // Group roadmap tasks by week
+        const rmTasks = roadmapRes?.roadmap?.tasks || [];
+        const weekMap = new Map();
+        rmTasks.forEach((t) => {
+          if (!weekMap.has(t.week_number)) weekMap.set(t.week_number, { done: 0, total: 0 });
+          const entry = weekMap.get(t.week_number);
+          entry.total += 1;
+          if (t.completed) entry.done += 1;
+        });
+        const weekNums = Array.from(weekMap.keys()).sort((a, b) => a - b);
+
+        const gap = raw.skill_gap_preview;
+        const rmProg = raw.roadmap_summary?.progress;
+
+        data = {
+          display_name: profile.display_name || user.display_name,
+          target_role: profile.career_interest_title || profile.career_interest_text || 'Not selected yet',
+          preferred_language: profile.preferred_language || 'en',
+          overall_score: Math.round(raw.stats.average_score || 0),
+          overall_level: getSkillLevel(raw.stats.average_score || 0),
+          assessments_completed: raw.stats.total_attempts || 0,
+          skills_demonstrated_count: raw.stats.demonstrated_skills || 0,
+          roadmap_progress_pct: Math.round(rmProg?.completion_percentage || 0),
+          credentials_count: raw.stats.active_credentials || 0,
+          recommended_challenge: nextAsm
+            ? {
+                id: nextAsm.id,
+                title: nextAsm.title,
+                skill_name: nextAsm.skill_name,
+                difficulty: difficultyLabel(nextAsm.difficulty),
+                duration: `${nextAsm.duration} mins`,
+              }
+            : null,
+          recommended_roles: gap
+            ? [
+                {
+                  title: gap.job_role?.title || 'Target Role',
+                  readiness: Math.round(gap.readiness_percentage || 0),
+                  matched: gap.matching_count || 0,
+                  total: (gap.matching_count || 0) + (gap.missing_count || 0) + (gap.improve_count || 0),
+                },
+              ]
+            : [],
+          recent_activity: (raw.recent_results || []).map((r) => ({
+            title: r.assessment_title,
+            skill: r.skill_name,
+            score: Math.round(r.total_score),
+            level: r.skill_level,
+            date: r.evaluated_at,
+            attempt_id: r.submission_id,
+            mode: r.evaluation_mode,
+          })),
           charts: {
             skill_progress: {
-              labels: state.scoreHistory.map((h) => h.date),
-              values: state.scoreHistory.map((h) => h.score),
+              labels: allHistory.map((h) => h.date),
+              values: allHistory.map((h) => h.score),
             },
             skill_distribution: {
-              labels: Array.from(uniqueSkills.keys()),
-              values: Array.from(uniqueSkills.values()),
+              labels: (raw.skills || []).map((s) => s.skill_name),
+              values: (raw.skills || []).map((s) => Number(s.latest_score)),
             },
             learning_progress: {
-              labels: state.roadmap.weeks.map((w) => `Week ${w.week_number}`),
-              values: state.roadmap.weeks.map((w) => {
-                const t = w.tasks.length || 1;
-                return Math.round((w.tasks.filter((x) => x.completed).length / t) * 100);
-              }),
+              labels: weekNums.length ? weekNums.map((w) => `Week ${w}`) : ['No Roadmap'],
+              values: weekNums.length
+                ? weekNums.map((w) => {
+                    const st = weekMap.get(w);
+                    return Math.round((st.done / (st.total || 1)) * 100);
+                  })
+                : [0],
             },
           },
         };
+      } else {
+        data = raw;
       }
-    );
+    } catch (err) {
+      if (err.status === 401) {
+        window.location.replace('login.html?next=dashboard.html');
+        throw err;
+      }
+      showToast(err.message || 'Could not load dashboard data.', 'error');
+      data = {
+        display_name: user.display_name,
+        target_role: user.interested_role || '—',
+        preferred_language: user.preferred_language || 'en',
+        overall_score: 0,
+        overall_level: 'Beginner',
+        assessments_completed: 0,
+        skills_demonstrated_count: 0,
+        roadmap_progress_pct: 0,
+        credentials_count: 0,
+        recommended_challenge: null,
+        recommended_roles: [],
+        recent_activity: [],
+        charts: { skill_progress: { labels: [], values: [] }, skill_distribution: { labels: [], values: [] }, learning_progress: { labels: [], values: [] } },
+      };
+    }
+
+    document.getElementById('welcome-heading').textContent = `Welcome, ${data.display_name || user.display_name || user.full_name}`;
+    document.getElementById('welcome-sub').textContent = `Target Role: ${data.target_role} • Language: ${data.preferred_language === 'kn' ? 'ಕನ್ನಡ (Kannada)' : 'English'}`;
 
     document.getElementById('kpi-grid').innerHTML = [
-      { label: 'Overall Skill Score', value: `${data.overall_score}/100`, sub: data.overall_level || getSkillLevel(data.overall_score) },
+      { label: 'Average Skill Score', value: `${data.overall_score}/100`, sub: data.overall_level },
       { label: 'Assessments Done', value: data.assessments_completed, sub: 'Practical attempts' },
       { label: 'Skills Demonstrated', value: data.skills_demonstrated_count, sub: 'Evidence-backed' },
       { label: 'Roadmap Progress', value: `${data.roadmap_progress_pct}%`, sub: 'Weekly milestones' },
-      { label: 'Credentials Earned', value: data.credentials_count, sub: 'Cryptographically signed' },
+      { label: 'Credentials Earned', value: data.credentials_count, sub: 'Ed25519 signed' },
     ]
       .map(
         (k) => `<div class="sp-card p-4">
@@ -160,14 +300,14 @@
     document.getElementById('recommended-challenge-card').innerHTML = rec
       ? `<div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Recommended Next Challenge</div>
          <h2 class="text-lg font-bold text-slate-900">${escapeHtml(rec.title)}</h2>
-         <p class="text-xs text-slate-600">${escapeHtml(rec.skill_name)} • Difficulty: <strong>${escapeHtml(rec.difficulty)}</strong> • Est: ${escapeHtml(rec.time_estimate)}</p>
+         <p class="text-xs text-slate-600">${escapeHtml(rec.skill_name)} • Difficulty: <strong>${escapeHtml(rec.difficulty)}</strong> • Est: ${escapeHtml(rec.duration)}</p>
          <a href="assessments.html?id=${encodeURIComponent(rec.id)}" class="inline-block mt-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600">Launch Challenge →</a>`
-      : '<p class="text-xs text-slate-500">No challenge available.</p>';
+      : '<p class="text-xs text-slate-500">No challenge available right now.</p>';
 
     document.getElementById('recommended-roles-card').innerHTML = `
       <div class="flex items-center justify-between">
-        <div class="text-xs font-bold uppercase tracking-wider text-emerald-700">Recommended Job Roles (Sample Benchmarks)</div>
-        <a href="jobs.html" class="text-xs font-semibold text-indigo-600 hover:underline">Explore All →</a>
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-700">Role Readiness Preview</div>
+        <a href="jobs.html" class="text-xs font-semibold text-indigo-600 hover:underline">Explore All Roles →</a>
       </div>
       <div class="space-y-2.5">
         ${(data.recommended_roles || [])
@@ -183,7 +323,7 @@
               </div>
             </div>`
           )
-          .join('')}
+          .join('') || '<p class="text-xs text-slate-500">Set your target job role in <a href="onboarding.html" class="text-indigo-600 font-semibold">Onboarding</a> or browse <a href="jobs.html" class="text-indigo-600 font-semibold">Job Explorer</a>.</p>'}
       </div>
     `;
 
@@ -193,7 +333,7 @@
           (act) => `<div class="py-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div class="font-semibold text-slate-900">${escapeHtml(act.title)}</div>
-              <div class="text-xs text-slate-500">${escapeHtml(act.skill)} • ${formatDate(act.date)}</div>
+              <div class="text-xs text-slate-500">${escapeHtml(act.skill)} • ${formatDate(act.date)}${act.mode === 'demo_rule_based' ? ' • Rule-Based Eval' : ''}</div>
             </div>
             <div class="flex items-center gap-3">
               <span class="px-2.5 py-0.5 rounded-full border text-xs font-semibold ${levelBadgeClass(act.level)}">${act.score}/100 (${escapeHtml(act.level)})</span>
@@ -208,8 +348,8 @@
     new Chart(document.getElementById('chart-skill-progress'), {
       type: 'line',
       data: {
-        labels: sp.labels,
-        datasets: [{ label: 'Score', data: sp.values, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.12)', fill: true, tension: 0.3 }],
+        labels: sp.labels.length ? sp.labels : ['No Attempts'],
+        datasets: [{ label: 'Score', data: sp.values.length ? sp.values : [0], borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.12)', fill: true, tension: 0.3 }],
       },
       options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } },
     });

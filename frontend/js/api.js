@@ -1,12 +1,22 @@
 /**
- * SkillProof AI — Unified Fetch API Client, Demo Fallback Engine & Crypto Helpers
- * Supports both JWT/Token auth and Django Session + CSRF cookies.
+ * SkillProof AI — Unified Fetch API Client, Cookie+CSRF Session Handler & Demo Fallback
+ * Never stores JWT tokens in localStorage; uses HTTP-only cookies + X-CSRFToken.
  */
 
 import { DEFAULT_THRESHOLDS, ENDPOINTS, STORAGE_KEYS, getApiBaseUrl } from './config.js';
 import { DEMO_USERS, loadDemoState, saveDemoState } from './demo-data.js';
 
 let backendReachable = null;
+let csrfToken = '';
+let refreshPromise = null;
+
+export function setCsrfToken(token) {
+  if (token) csrfToken = token;
+}
+
+export function clearCsrfToken() {
+  csrfToken = '';
+}
 
 export function escapeHtml(str) {
   return String(str ?? '')
@@ -32,15 +42,29 @@ export function getSkillLevel(score, thresholds = null) {
   return 'Beginner';
 }
 
+export function difficultyLabel(diff) {
+  const d = String(diff || '').toLowerCase();
+  if (d === 'easy' || d === 'beginner') return 'Beginner';
+  if (d === 'medium' || d === 'working') return 'Working';
+  if (d === 'hard' || d === 'strong') return 'Strong';
+  return diff || 'Working';
+}
+
 export function levelBadgeClass(level) {
-  switch (String(level || '').toLowerCase()) {
-    case 'strong':
-      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
-    case 'working':
-      return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800';
-    default:
-      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800';
+  const l = String(level || '').toLowerCase();
+  if (l === 'strong' || l === 'hard') {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
   }
+  if (l === 'working' || l === 'medium') {
+    return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800';
+  }
+  return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800';
+}
+
+export function unwrapResults(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.results)) return payload.results;
+  return [];
 }
 
 export function showToast(message, type = 'info') {
@@ -84,6 +108,64 @@ export function getBackendStatus() {
   return backendReachable;
 }
 
+export async function ensureCsrf() {
+  if (csrfToken) return csrfToken;
+  const fromCookie = getCookie('csrftoken');
+  if (fromCookie) {
+    csrfToken = fromCookie;
+    return csrfToken;
+  }
+  const res = await fetch(`${getApiBaseUrl()}${ENDPOINTS.csrf}`, {
+    method: 'GET',
+    credentials: 'include',
+  });
+  if (res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (data.csrfToken) csrfToken = data.csrfToken;
+  }
+  return csrfToken || getCookie('csrftoken') || '';
+}
+
+async function tryRefreshSession() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const token = await ensureCsrf();
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['X-CSRFToken'] = token;
+      const res = await fetch(`${getApiBaseUrl()}${ENDPOINTS.refresh}`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      if (data.user) {
+        localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(data.user));
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+function formatApiError(data, status) {
+  if (!data || typeof data !== 'object') return `Request failed (${status})`;
+  if (data.fields && typeof data.fields === 'object') {
+    const parts = Object.entries(data.fields)
+      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)
+      .slice(0, 3);
+    if (parts.length && (!data.detail || data.detail === 'Please review the highlighted fields.')) {
+      return parts.join(' • ');
+    }
+  }
+  return data.detail || data.message || data.error || `Request failed (${status})`;
+}
+
 export async function checkBackendHealth() {
   if (isDemoModeForced()) {
     backendReachable = false;
@@ -91,7 +173,7 @@ export async function checkBackendHealth() {
   }
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1600);
+    const timer = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${getApiBaseUrl()}${ENDPOINTS.health}`, {
       method: 'GET',
       credentials: 'include',
@@ -100,7 +182,8 @@ export async function checkBackendHealth() {
     clearTimeout(timer);
     if (res.ok) {
       backendReachable = true;
-      return { reachable: true, ...(await res.json().catch(() => ({}))) };
+      const data = await res.json().catch(() => ({}));
+      return { reachable: true, ...data };
     }
     backendReachable = false;
     return { reachable: false };
@@ -111,31 +194,40 @@ export async function checkBackendHealth() {
 }
 
 /**
- * Core Fetch wrapper supporting JWT/Token + Django Session+CSRF,
- * automatically delegating to demoHandler when backend is unreachable.
+ * Core Fetch wrapper using HTTP-only JWT cookies + CSRF protection.
+ * Automatically retries once after POST /api/auth/refresh/ on 401.
+ * Only delegates to demoHandler on genuine connection/network failures.
  */
 export async function apiRequest(endpoint, options = {}, demoHandler = null) {
-  const { method = 'GET', body = null, headers = {}, isFormData = false } = options;
+  const {
+    method = 'GET',
+    body = null,
+    headers = {},
+    isFormData = false,
+    allowStatuses = [],
+    timeoutMs = 20000,
+    _retried = false,
+    skipAuthRefresh = false,
+  } = options;
+
+  const upperMethod = method.toUpperCase();
+  const isUnsafe = !['GET', 'HEAD', 'OPTIONS'].includes(upperMethod);
 
   if (!isDemoModeForced()) {
     try {
-      const token = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
-      const csrf = getCookie('csrftoken');
       const reqHeaders = { ...headers };
       if (!isFormData && body !== null && !reqHeaders['Content-Type']) {
         reqHeaders['Content-Type'] = 'application/json';
       }
-      if (token) {
-        reqHeaders['Authorization'] = `Bearer ${token}`;
-      }
-      if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
-        reqHeaders['X-CSRFToken'] = csrf;
+      if (isUnsafe) {
+        const token = await ensureCsrf();
+        if (token) reqHeaders['X-CSRFToken'] = token;
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
-        method,
+        method: upperMethod,
         headers: reqHeaders,
         credentials: 'include',
         body: body === null ? undefined : isFormData ? body : JSON.stringify(body),
@@ -143,19 +235,40 @@ export async function apiRequest(endpoint, options = {}, demoHandler = null) {
       });
       clearTimeout(timer);
 
+      // Rotate expired access cookie once transparently
+      if (
+        res.status === 401 &&
+        !_retried &&
+        !skipAuthRefresh &&
+        ![ENDPOINTS.login, ENDPOINTS.register, ENDPOINTS.refresh, ENDPOINTS.logout].includes(endpoint)
+      ) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed) {
+          return apiRequest(endpoint, { ...options, _retried: true }, demoHandler);
+        }
+      }
+
+      backendReachable = true;
+      if (res.status === 204) {
+        return null;
+      }
+
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = data.detail || data.error || `Request failed (${res.status})`;
-        const err = new Error(msg);
+      if (data && typeof data === 'object' && !Array.isArray(data) && data.csrfToken) {
+        setCsrfToken(data.csrfToken);
+      }
+
+      if (!res.ok && !allowStatuses.includes(res.status)) {
+        const err = new Error(formatApiError(data, res.status));
         err.status = res.status;
         err.data = data;
         throw err;
       }
-      backendReachable = true;
-      return { ...data, _source: 'backend' };
+
+      return data;
     } catch (err) {
-      // Only fall back to Demo Mode on network / connection failure (not 4xx validation errors from a live backend)
-      if (err.status && err.status >= 400 && err.status < 500) {
+      // Never swallow HTTP responses (4xx / 5xx) from a live backend into Demo Mode
+      if (err && typeof err.status === 'number') {
         throw err;
       }
       backendReachable = false;
@@ -163,15 +276,12 @@ export async function apiRequest(endpoint, options = {}, demoHandler = null) {
   }
 
   if (typeof demoHandler === 'function') {
-    const demoResult = await demoHandler(loadDemoState(), saveDemoState);
-    return { ...demoResult, _source: 'demo' };
+    return demoHandler(loadDemoState(), saveDemoState);
   }
-  throw new Error('Backend unreachable and no demo handler provided.');
+  throw new Error('Backend API is unreachable. Start the Django server at ' + getApiBaseUrl());
 }
 
-// --- Web Crypto HMAC-SHA256 Demo Signature Helpers (Page 12) ---
-// Note: In production, HMAC/Ed25519 signing MUST occur strictly on the Django server with a secret key.
-// Here it powers transparent client-side Demo Mode tamper-detection verification.
+// --- Web Crypto HMAC-SHA256 Demo Signature Helpers (offline fallback only) ---
 const DEMO_SIGNING_SECRET = 'skillproof-demo-hmac-key-2026';
 
 export function canonicalCredentialPayload(cred) {
@@ -188,7 +298,6 @@ export function canonicalCredentialPayload(cred) {
 
 export async function computeDemoHmac(payloadText) {
   if (!window.crypto?.subtle) {
-    // Fallback deterministic hash if insecure context disables crypto.subtle
     let h = 2166136261;
     for (let i = 0; i < payloadText.length; i++) {
       h ^= payloadText.charCodeAt(i);

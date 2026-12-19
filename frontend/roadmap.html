@@ -17,7 +17,11 @@
         <div>
           <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Gap-Driven Weekly Plan</span>
           <h1 id="roadmap-title" class="text-2xl font-extrabold text-slate-900 mt-1">Personalized Learning Roadmap</h1>
-          <p class="text-xs text-slate-600 mt-1">Generated from your selected job role, assessed skill gaps, and current proficiency level.</p>
+          <p id="roadmap-summary" class="text-xs text-slate-600 mt-1">Generated from your selected job role, assessed skill gaps, and current proficiency level.</p>
+          <div class="flex flex-wrap items-center gap-2 mt-3">
+            <select id="roadmap-role-select" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white"></select>
+            <button id="generate-roadmap-btn" type="button" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">Generate / Refresh Roadmap</button>
+          </div>
         </div>
         <div class="text-right min-w-[160px]">
           <div class="text-xs text-slate-500">Overall Completion</div>
@@ -34,7 +38,7 @@
 
   <script type="module">
     import { ENDPOINTS } from './js/config.js';
-    import { apiRequest, escapeHtml, showToast } from './js/api.js';
+    import { apiRequest, escapeHtml, showToast, unwrapResults } from './js/api.js';
     import { requireAuth } from './js/auth.js';
     import { renderAppShell } from './js/layout.js';
 
@@ -42,8 +46,58 @@
     if (!user) throw new Error('Redirecting');
     await renderAppShell({ activePage: 'roadmap.html', pageTitle: 'Learning Roadmap' });
 
+    const roleSelect = document.getElementById('roadmap-role-select');
+    const lang = user.preferred_language || 'en';
+
+    async function loadRoles() {
+      try {
+        const res = await apiRequest(ENDPOINTS.jobs, { method: 'GET' }, (s) => s.jobRoles);
+        const jobs = unwrapResults(res);
+        roleSelect.innerHTML = jobs
+          .map((j) => `<option value="${escapeHtml(j.id)}">${escapeHtml(j.title)}</option>`)
+          .join('');
+      } catch {
+        roleSelect.innerHTML = `<option value="">Default Target Role</option>`;
+      }
+    }
+
+    function normalizeBackendRoadmap(rm) {
+      if (!rm) return null;
+      const byWeek = new Map();
+      (rm.tasks || []).forEach((t) => {
+        const wn = t.week_number || 1;
+        if (!byWeek.has(wn)) byWeek.set(wn, []);
+        const desc = lang === 'kn' && t.description_kn ? t.description_kn : t.description;
+        byWeek.get(wn).push({
+          id: t.id,
+          topic: t.topic,
+          objective: desc || '',
+          practice_assignment: t.skill_name ? `Practice & demonstrate ${t.skill_name}` : 'Complete milestone',
+          estimated_time: t.estimated_time || '—',
+          expected_improvement: t.priority ? `${t.priority.toUpperCase()} priority` : '',
+          completed: !!t.completed,
+          resources: t.resource_url ? [{ label: t.topic, url: t.resource_url }] : [],
+        });
+      });
+      const weeks = Array.from(byWeek.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([wn, tasks]) => ({
+          week_number: wn,
+          title: `Skill Focus Week ${wn}`,
+          tasks,
+        }));
+
+      return {
+        target_role: rm.job_role_title || rm.title,
+        summary: lang === 'kn' && rm.summary_kn ? rm.summary_kn : rm.summary,
+        generation_mode: rm.generation_mode,
+        progress_pct: Math.round(rm.progress?.completion_percentage || 0),
+        weeks,
+      };
+    }
+
     async function loadRoadmap() {
-      const data = await apiRequest(
+      const raw = await apiRequest(
         ENDPOINTS.roadmap,
         { method: 'GET' },
         (state) => {
@@ -57,7 +111,30 @@
         }
       );
 
+      let data = null;
+      if (raw && Object.prototype.hasOwnProperty.call(raw, 'roadmap')) {
+        data = normalizeBackendRoadmap(raw.roadmap);
+      } else {
+        data = raw;
+      }
+
+      if (!data) {
+        document.getElementById('roadmap-title').textContent = 'No Roadmap Generated Yet';
+        document.getElementById('roadmap-pct').textContent = '0%';
+        document.getElementById('roadmap-bar').style.width = '0%';
+        document.getElementById('weeks-container').innerHTML = `
+          <div class="sp-card p-8 text-center space-y-2">
+            <p class="text-sm text-slate-600">Select a target job role above and click <strong>Generate / Refresh Roadmap</strong> to build your personalized weekly learning plan from your skill-gap analysis.</p>
+          </div>
+        `;
+        return;
+      }
+
       document.getElementById('roadmap-title').textContent = `${data.target_role} Roadmap`;
+      if (data.summary) {
+        document.getElementById('roadmap-summary').textContent =
+          data.summary + (data.generation_mode === 'demo_rule_based' ? ' (Generated via deterministic rule-based planner)' : '');
+      }
       document.getElementById('roadmap-pct').textContent = `${data.progress_pct}%`;
       document.getElementById('roadmap-bar').style.width = `${data.progress_pct}%`;
 
@@ -78,11 +155,11 @@
                         <div class="font-bold text-sm text-slate-900 ${t.completed ? 'line-through text-slate-500' : ''}">${escapeHtml(t.topic)}</div>
                         <div class="flex items-center gap-2 text-[11px]">
                           <span class="px-2 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-700">${escapeHtml(t.estimated_time)}</span>
-                          <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">${escapeHtml(t.expected_improvement)}</span>
+                          ${t.expected_improvement ? `<span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">${escapeHtml(t.expected_improvement)}</span>` : ''}
                         </div>
                       </div>
                       <p class="text-xs text-slate-600"><strong>Objective:</strong> ${escapeHtml(t.objective)}</p>
-                      <p class="text-xs text-slate-600"><strong>Practice Assignment:</strong> ${escapeHtml(t.practice_assignment)}</p>
+                      <p class="text-xs text-slate-600"><strong>Practice:</strong> ${escapeHtml(t.practice_assignment)}</p>
                       <div class="flex flex-wrap gap-3 text-xs pt-0.5">
                         ${(t.resources || [])
                           .map((r) => `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener" class="font-semibold text-indigo-600 hover:underline">Free Resource: ${escapeHtml(r.label)} ↗</a>`)
@@ -101,25 +178,54 @@
         cb.addEventListener('change', async () => {
           const id = cb.getAttribute('data-task-id');
           const completed = cb.checked;
-          await apiRequest(
-            ENDPOINTS.roadmapTask(id),
-            { method: 'PATCH', body: { completed } },
-            (state, persist) => {
-              state.roadmap.weeks.forEach((w) => {
-                w.tasks.forEach((t) => {
-                  if (t.id === id) t.completed = completed;
+          try {
+            await apiRequest(
+              ENDPOINTS.roadmapTask(id),
+              { method: 'PATCH', body: { completed } },
+              (state, persist) => {
+                state.roadmap.weeks.forEach((w) => {
+                  w.tasks.forEach((t) => {
+                    if (String(t.id) === String(id)) t.completed = completed;
+                  });
                 });
-              });
-              persist(state);
-              return { ok: true };
-            }
-          );
-          showToast(completed ? 'Task marked completed!' : 'Task marked incomplete', 'success');
-          await loadRoadmap();
+                persist(state);
+                return { ok: true };
+              }
+            );
+            showToast(completed ? 'Task marked completed!' : 'Task marked incomplete', 'success');
+            await loadRoadmap();
+          } catch (err) {
+            cb.checked = !completed;
+            showToast(err.message || 'Could not update task.', 'error');
+          }
         });
       });
     }
 
+    document.getElementById('generate-roadmap-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('generate-roadmap-btn');
+      btn.disabled = true;
+      btn.textContent = 'Generating...';
+      try {
+        const val = roleSelect.value;
+        const body = { language: lang };
+        if (/^\d+$/.test(val)) body.job_role_id = Number(val);
+        await apiRequest(ENDPOINTS.roadmapGenerate, { method: 'POST', body }, () => ({ ok: true }));
+        showToast('Learning roadmap generated from your skill gaps!', 'success');
+        await loadRoadmap();
+      } catch (err) {
+        showToast(err.message || 'Could not generate roadmap.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Generate / Refresh Roadmap';
+      }
+    });
+
+    await loadRoles();
+    const roleParam = new URLSearchParams(window.location.search).get('role');
+    if (roleParam && [...roleSelect.options].some((o) => o.value === roleParam)) {
+      roleSelect.value = roleParam;
+    }
     await loadRoadmap();
   </script>
 </body>

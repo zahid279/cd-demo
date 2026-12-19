@@ -8,6 +8,7 @@ from accounts.models import UserRole
 from accounts.permissions import IsLearner
 from accounts.services import log_audit_event
 
+from .code_runner import run_coding_test_cases
 from .models import Assessment, AssessmentAppeal, Submission, SubmissionStatus
 from .serializers import (
     AssessmentAppealSerializer,
@@ -45,6 +46,66 @@ class AssessmentDetailView(generics.RetrieveAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = AssessmentDetailSerializer
     queryset = Assessment.objects.select_related("skill").prefetch_related("questions").filter(is_active=True)
+
+
+class AssessmentRunView(APIView):
+    """Run learner Python code against non-hidden sample test cases only (no DB submission)."""
+
+    permission_classes = [IsLearner]
+
+    def post(self, request, pk):
+        assessment = (
+            Assessment.objects.prefetch_related("questions")
+            .filter(id=pk, is_active=True)
+            .first()
+        )
+        if not assessment:
+            return Response(
+                {"error": "Not Found", "detail": "Assessment not found.", "fields": {}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        question_id = request.data.get("question_id")
+        question = (
+            assessment.questions.filter(id=question_id).first()
+            if question_id
+            else assessment.questions.first()
+        )
+        if not question:
+            return Response(
+                {"error": "Not Found", "detail": "Question not found for assessment.", "fields": {}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        code = request.data.get("code", "")
+        sample_cases = [c for c in (question.test_cases or []) if not c.get("is_hidden", False)]
+        run_output = run_coding_test_cases(code, sample_cases)
+        return Response(
+            {
+                "sandbox_mode": "isolated",
+                "error": run_output["error"],
+                "passed_cases": run_output["passed_cases"],
+                "total_cases": run_output["total_cases"],
+                "results": [
+                    {
+                        "name": f"Sample Test {r['case_index']}",
+                        "passed": bool(r.get("passed")),
+                        "expected": str(
+                            sample_cases[r["case_index"] - 1].get("expected", "")
+                            if 0 <= r["case_index"] - 1 < len(sample_cases)
+                            else r.get("expected", "")
+                        ),
+                        "actual": (
+                            f"{r['error']}: {r.get('error_detail', '')}".strip()
+                            if r.get("error")
+                            else str(r.get("actual", ""))
+                        ),
+                        "stderr": r.get("error_detail", "") or "",
+                    }
+                    for r in run_output["case_results"]
+                ],
+            }
+        )
 
 
 class AssessmentStartView(APIView):
