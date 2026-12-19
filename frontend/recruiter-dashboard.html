@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recruiter Dashboard — SkillProof AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="min-h-screen bg-slate-50 flex flex-col">
+  <div id="sp-shell-header"></div>
+  <div class="flex flex-1">
+    <div id="sp-shell-sidebar"></div>
+    <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+      <!-- Header & Company Profile Summary -->
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-extrabold text-slate-900">Recruiter Talent Discovery</h1>
+          <p class="mt-1 text-sm text-slate-600">Candidates are ranked strictly by demonstrated ability and evidence—never college tier, marks, gender, or background.</p>
+        </div>
+        <button id="edit-company-btn" type="button" class="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-100">Company Profile</button>
+      </div>
+
+      <!-- KPIs -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4" id="rec-kpis"></div>
+
+      <!-- Filters -->
+      <div class="sp-card p-4 grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <div class="lg:col-span-2">
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Search by Demonstrated Skill or Name</label>
+          <input id="filter-skill" type="text" placeholder="e.g., Python, Debugging, SQL..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Skill Level</label>
+          <select id="filter-level" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+            <option value="">All Levels</option>
+            <option value="Strong">Strong (75–100)</option>
+            <option value="Working">Working (40–74)</option>
+            <option value="Beginner">Beginner (0–39)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Target Job Role</label>
+          <select id="filter-role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+            <option value="">All Roles</option>
+            <option value="Python Backend Developer">Python Backend Developer</option>
+            <option value="Full-Stack Engineering Intern">Full-Stack Engineering Intern</option>
+            <option value="Backend QA & Reliability Engineer">Backend QA & Reliability Engineer</option>
+          </select>
+        </div>
+        <label class="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 text-xs font-semibold cursor-pointer">
+          <input id="filter-saved" type="checkbox" class="rounded text-indigo-600" />
+          <span>Saved Candidates Only</span>
+        </label>
+      </div>
+
+      <!-- Candidate Cards -->
+      <div id="candidates-grid" class="grid md:grid-cols-2 gap-5"></div>
+    </main>
+  </div>
+
+  <!-- Company Profile Modal -->
+  <div id="company-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <form id="company-form" class="sp-card w-full max-w-md p-6 space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">Company Profile</h2>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Company Name</label>
+        <input id="comp-name" type="text" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Your Title</label>
+        <input id="comp-role" type="text" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Location</label>
+        <input id="comp-loc" type="text" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" id="comp-cancel" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">Cancel</button>
+        <button type="submit" class="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Profile</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Evidence Drawer Modal -->
+  <div id="evidence-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="sp-card w-full max-w-lg p-6 space-y-4" id="evidence-body"></div>
+  </div>
+
+  <script type="module">
+    import { ENDPOINTS } from './js/config.js';
+    import { apiRequest, escapeHtml, levelBadgeClass, showToast } from './js/api.js';
+    import { requireAuth, setCurrentUser } from './js/auth.js';
+    import { renderAppShell } from './js/layout.js';
+
+    let user = requireAuth(['recruiter']);
+    if (!user) throw new Error('Redirecting');
+    await renderAppShell({ activePage: 'recruiter-dashboard.html', pageTitle: 'Recruiter Discovery' });
+
+    let candidates = [];
+    let savedIds = new Set();
+
+    async function loadCandidates() {
+      const res = await apiRequest(
+        ENDPOINTS.recruiterCandidates,
+        { method: 'GET' },
+        (state) => ({
+          // Only return candidates explicitly shared with recruiters, ranked strictly by overall_score
+          candidates: state.candidates
+            .filter((c) => c.shared_with_recruiters)
+            .slice()
+            .sort((a, b) => b.overall_score - a.overall_score),
+          saved_ids: state.savedCandidateIds || [],
+        })
+      );
+      candidates = res.candidates || [];
+      savedIds = new Set(res.saved_ids || []);
+      renderKPIs();
+      renderList();
+    }
+
+    function renderKPIs() {
+      document.getElementById('rec-kpis').innerHTML = [
+        { label: 'Shared Candidate Profiles', value: candidates.length },
+        { label: 'Saved Candidates', value: savedIds.size },
+        { label: 'Strong-Tier Talent (75+)', value: candidates.filter((c) => c.overall_score >= 75).length },
+        { label: 'Company', value: user.company_name || 'Set Company Profile' },
+      ]
+        .map(
+          (k) => `<div class="sp-card p-4">
+            <div class="text-xs text-slate-500">${k.label}</div>
+            <div class="text-xl font-extrabold text-slate-900 mt-1 truncate">${escapeHtml(k.value)}</div>
+          </div>`
+        )
+        .join('');
+    }
+
+    function renderList() {
+      const q = document.getElementById('filter-skill').value.trim().toLowerCase();
+      const lvl = document.getElementById('filter-level').value;
+      const role = document.getElementById('filter-role').value;
+      const onlySaved = document.getElementById('filter-saved').checked;
+
+      const filtered = candidates.filter((c) => {
+        if (onlySaved && !savedIds.has(c.id)) return false;
+        if (role && c.target_role !== role) return false;
+        if (lvl && !c.skills.some((s) => s.level === lvl)) return false;
+        if (q) {
+          const hitName = c.display_name.toLowerCase().includes(q);
+          const hitSkill = c.skills.some((s) => s.name.toLowerCase().includes(q));
+          if (!hitName && !hitSkill) return false;
+        }
+        return true;
+      });
+
+      const grid = document.getElementById('candidates-grid');
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="sp-card p-6 text-sm text-slate-500 md:col-span-2">No shared candidates match your skill filters.</div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered
+        .map((c) => {
+          const isSaved = savedIds.has(c.id);
+          return `
+            <article class="sp-card p-5 space-y-4">
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <h2 class="text-lg font-bold text-slate-900">${escapeHtml(c.display_name)}</h2>
+                  <div class="text-xs text-slate-500">${escapeHtml(c.target_role)} • ${c.credentials_count} Signed Credentials • ${c.projects_count} Projects</div>
+                </div>
+                <div class="text-right">
+                  <div class="text-2xl font-black text-indigo-600">${c.overall_score}</div>
+                  <div class="text-[11px] text-slate-500">Ability Score</div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-1.5">
+                ${c.skills
+                  .map(
+                    (s) => `<span class="px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${levelBadgeClass(s.level)}">${escapeHtml(s.name)}: ${s.score}</span>`
+                  )
+                  .join('')}
+              </div>
+
+              <p class="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <strong>Verified Evidence:</strong> ${escapeHtml(c.evidence_summary)}
+              </p>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div class="flex flex-wrap gap-2">
+                  <a href="portfolio.html?user=${encodeURIComponent(c.id)}" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-indigo-600">View Portfolio</a>
+                  <button type="button" data-evidence-id="${escapeHtml(c.id)}" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100">Inspect Evidence</button>
+                  <a href="verify.html" class="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100">Verify Credential</a>
+                </div>
+                <button type="button" data-save-id="${escapeHtml(c.id)}" class="px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                  isSaved ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                }">${isSaved ? '★ Saved' : '☆ Save'}</button>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+
+      grid.querySelectorAll('[data-save-id]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const cid = btn.getAttribute('data-save-id');
+          const currentlySaved = savedIds.has(cid);
+          await apiRequest(
+            ENDPOINTS.recruiterSaveCandidate(cid),
+            { method: currentlySaved ? 'DELETE' : 'POST' },
+            (state, persist) => {
+              const set = new Set(state.savedCandidateIds || []);
+              if (currentlySaved) set.delete(cid);
+              else set.add(cid);
+              state.savedCandidateIds = Array.from(set);
+              persist(state);
+              return { saved_ids: state.savedCandidateIds };
+            }
+          );
+          if (currentlySaved) savedIds.delete(cid);
+          else savedIds.add(cid);
+          renderKPIs();
+          renderList();
+          showToast(currentlySaved ? 'Removed from saved candidates.' : 'Candidate saved!', 'success');
+        });
+      });
+
+      grid.querySelectorAll('[data-evidence-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cand = candidates.find((x) => x.id === btn.getAttribute('data-evidence-id'));
+          if (!cand) return;
+          const modal = document.getElementById('evidence-modal');
+          document.getElementById('evidence-body').innerHTML = `
+            <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 class="text-lg font-bold text-slate-900">${escapeHtml(cand.display_name)} — Practical Evidence</h3>
+              <button type="button" id="close-ev-modal" class="text-xs font-semibold text-slate-500 hover:text-slate-900">✕ Close</button>
+            </div>
+            <p class="text-xs text-slate-600">${escapeHtml(cand.evidence_summary)}</p>
+            <div class="space-y-2">
+              ${cand.skills.map((s) => `<div class="flex justify-between text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-200"><span>${escapeHtml(s.name)}</span><strong>${s.score}/100 (${escapeHtml(s.level)})</strong></div>`).join('')}
+            </div>
+            <div class="flex justify-between items-center pt-2 text-xs">
+              <a href="${escapeHtml(cand.github_url)}" target="_blank" rel="noopener" class="font-semibold text-indigo-600 hover:underline">GitHub Repositories ↗</a>
+              <a href="portfolio.html?user=${encodeURIComponent(cand.id)}" class="px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-semibold">Open Full Portfolio</a>
+            </div>
+          `;
+          modal.classList.remove('hidden');
+          document.getElementById('close-ev-modal').addEventListener('click', () => modal.classList.add('hidden'));
+        });
+      });
+    }
+
+    ['filter-skill', 'filter-level', 'filter-role', 'filter-saved'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', renderList);
+      document.getElementById(id).addEventListener('change', renderList);
+    });
+
+    const compModal = document.getElementById('company-modal');
+    document.getElementById('edit-company-btn').addEventListener('click', () => {
+      document.getElementById('comp-name').value = user.company_name || '';
+      document.getElementById('comp-role').value = user.company_role || '';
+      document.getElementById('comp-loc').value = user.company_location || '';
+      compModal.classList.remove('hidden');
+    });
+    document.getElementById('comp-cancel').addEventListener('click', () => compModal.classList.add('hidden'));
+    document.getElementById('company-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        company_name: document.getElementById('comp-name').value.trim(),
+        company_role: document.getElementById('comp-role').value.trim(),
+        company_location: document.getElementById('comp-loc').value.trim(),
+      };
+      await apiRequest(ENDPOINTS.recruiterProfile, { method: 'PATCH', body: payload }, () => payload);
+      user = { ...user, ...payload };
+      setCurrentUser(user);
+      compModal.classList.add('hidden');
+      renderKPIs();
+      showToast('Company profile updated!', 'success');
+    });
+
+    await loadCandidates();
+  </script>
+</body>
+</html>

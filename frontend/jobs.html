@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job & Internship Explorer — SkillProof AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="min-h-screen bg-slate-50 flex flex-col">
+  <div id="sp-shell-header"></div>
+  <div class="flex flex-1">
+    <div id="sp-shell-sidebar"></div>
+    <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-extrabold text-slate-900">Job & Internship Explorer</h1>
+          <p class="mt-1 text-sm text-slate-600">Compare your demonstrated skills against benchmark role requirements and see exact gaps to close.</p>
+        </div>
+        <span class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+          Sample Role Benchmarks (No Live External Job Board Connected)
+        </span>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600">
+        <strong>Transparency Guarantee:</strong> These role cards represent sample industry skill benchmarks to measure your readiness. SkillProof AI does not invent live company vacancies or claim an internship slot is open unless a verified employer source is connected.
+      </div>
+
+      <div id="jobs-grid" class="space-y-5"></div>
+    </main>
+  </div>
+
+  <script type="module">
+    import { ENDPOINTS } from './js/config.js';
+    import { apiRequest, escapeHtml } from './js/api.js';
+    import { requireAuth } from './js/auth.js';
+    import { renderAppShell } from './js/layout.js';
+
+    const user = requireAuth(['learner']);
+    if (!user) throw new Error('Redirecting');
+    await renderAppShell({ activePage: 'jobs.html', pageTitle: 'Job & Internship Explorer' });
+
+    const data = await apiRequest(
+      ENDPOINTS.jobs,
+      { method: 'GET' },
+      (state) => {
+        const mySkills = new Map();
+        state.attempts.forEach((a) => mySkills.set(a.skill_name, a.overall_score));
+        const roles = state.jobRoles.map((role) => {
+          const matching = [];
+          const missing = [];
+          (role.required_skills || []).forEach((req) => {
+            const score = mySkills.get(req.name) || 0;
+            if (score >= req.min_score) {
+              matching.push({ ...req, my_score: score });
+            } else {
+              missing.push({ ...req, my_score: score });
+            }
+          });
+          const total = role.required_skills.length || 1;
+          const readiness = Math.round((matching.length / total) * 100);
+          return {
+            ...role,
+            matching_skills: matching,
+            missing_skills: missing,
+            readiness_pct: readiness,
+            recommended_tasks: missing.map((m) => `Improve ${m.name} from ${m.my_score} to ${m.min_score}+ via Assessment Center & Roadmap`),
+          };
+        });
+        return { roles };
+      }
+    );
+
+    document.getElementById('jobs-grid').innerHTML = (data.roles || [])
+      .map(
+        (r) => `<article class="sp-card p-6 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+            <div>
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Sample Role Reference</span>
+              <h2 class="text-xl font-bold text-slate-900">${escapeHtml(r.title)}</h2>
+              <p class="text-xs text-slate-600 mt-1">${escapeHtml(r.description)}</p>
+            </div>
+            <div class="text-right">
+              <div class="text-2xl font-black text-indigo-600">${r.readiness_pct}%</div>
+              <div class="text-[11px] text-slate-500 font-semibold">Skill Readiness</div>
+            </div>
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-4 text-xs">
+            <div class="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+              <div class="font-bold text-emerald-800">Current Matching Skills (${r.matching_skills.length})</div>
+              <ul class="space-y-1 text-emerald-900">
+                ${r.matching_skills.map((m) => `<li>✓ ${escapeHtml(m.name)} (Yours: ${m.my_score} / Req: ${m.min_score}+)</li>`).join('') || '<li>None matched yet.</li>'}
+              </ul>
+            </div>
+            <div class="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
+              <div class="font-bold text-amber-800">Missing / Gap Skills (${r.missing_skills.length})</div>
+              <ul class="space-y-1 text-amber-900">
+                ${r.missing_skills.map((m) => `<li>• ${escapeHtml(m.name)} (Yours: ${m.my_score} / Req: ${m.min_score}+)</li>`).join('') || '<li>All required benchmarks satisfied!</li>'}
+              </ul>
+            </div>
+          </div>
+
+          ${
+            r.recommended_tasks.length
+              ? `<div class="pt-1 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div class="text-slate-600"><strong>Next Step:</strong> ${escapeHtml(r.recommended_tasks[0])}</div>
+                  <a href="roadmap.html" class="px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700">Open Roadmap →</a>
+                </div>`
+              : ''
+          }
+        </article>`
+      )
+      .join('');
+  </script>
+</body>
+</html>

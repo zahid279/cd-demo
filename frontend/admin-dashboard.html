@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Console — SkillProof AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="min-h-screen bg-slate-50 flex flex-col">
+  <div id="sp-shell-header"></div>
+  <div class="flex flex-1">
+    <div id="sp-shell-sidebar"></div>
+    <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-2xl font-extrabold text-slate-900">Platform Administration Console</h1>
+          <p class="mt-1 text-sm text-slate-600">Manage users, recruiters, skills, job roles, assessment questions, rubrics, flagged submissions, and credentials.</p>
+        </div>
+        <span class="px-3 py-1 rounded-full bg-violet-50 border border-violet-200 text-violet-800 text-xs font-bold">RBAC Protected: Admin Only</span>
+      </div>
+
+      <!-- Analytics KPIs -->
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4" id="admin-kpis"></div>
+
+      <!-- Section Tabs -->
+      <div class="flex flex-wrap gap-2" id="admin-tabs">
+        <button type="button" data-tab="analytics" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-indigo-600 text-white border-indigo-600">Platform Analytics</button>
+        <button type="button" data-tab="users" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200">Users & Recruiters</button>
+        <button type="button" data-tab="skills" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200">Skills & Job Roles</button>
+        <button type="button" data-tab="assessments" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200">Questions & Rubrics</button>
+        <button type="button" data-tab="submissions" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200">Submissions & Flagged</button>
+        <button type="button" data-tab="credentials" class="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200">Credentials</button>
+      </div>
+
+      <!-- Tab Panels -->
+      <section id="tab-analytics" class="sp-card p-6 space-y-4">
+        <h2 class="text-base font-bold text-slate-900">Assessment Volume & Skill Level Distribution</h2>
+        <div class="h-64"><canvas id="admin-analytics-chart"></canvas></div>
+      </section>
+
+      <section id="tab-users" class="hidden sp-card p-6 space-y-4">
+        <h2 class="text-base font-bold text-slate-900">User & Recruiter Management</h2>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead><tr class="border-b border-slate-200 text-slate-500 uppercase"><th class="py-2 pr-4">Name</th><th class="py-2 pr-4">Email</th><th class="py-2 pr-4">Role</th><th class="py-2 pr-4">Status</th><th class="py-2">Action</th></tr></thead>
+            <tbody id="admin-users-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="tab-skills" class="hidden grid lg:grid-cols-2 gap-6">
+        <div class="sp-card p-6 space-y-4">
+          <h2 class="text-base font-bold text-slate-900">Skills Management</h2>
+          <form id="add-skill-form" class="flex gap-2">
+            <input id="new-skill-name" type="text" required placeholder="Skill name (e.g., FastAPI)" class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <input id="new-skill-cat" type="text" required placeholder="Category" class="w-28 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <button type="submit" class="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Add</button>
+          </form>
+          <div id="admin-skills-list" class="space-y-2 text-xs"></div>
+        </div>
+        <div class="sp-card p-6 space-y-4">
+          <h2 class="text-base font-bold text-slate-900">Job Roles Management</h2>
+          <form id="add-role-form" class="space-y-2">
+            <input id="new-role-title" type="text" required placeholder="Role title (e.g., Cloud DevOps Intern)" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <input id="new-role-desc" type="text" required placeholder="Short role description" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            <button type="submit" class="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Add Job Role</button>
+          </form>
+          <div id="admin-roles-list" class="space-y-2 text-xs"></div>
+        </div>
+      </section>
+
+      <section id="tab-assessments" class="hidden grid lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 sp-card p-6 space-y-4">
+          <h2 class="text-base font-bold text-slate-900">Configurable Skill Level Thresholds</h2>
+          <form id="threshold-form" class="space-y-3 text-xs">
+            <div class="grid grid-cols-2 gap-2">
+              <label>Beginner Max <input id="th-beg-max" type="number" min="10" max="60" class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5" /></label>
+              <label>Working Min <input id="th-wrk-min" type="number" min="11" max="70" class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5" /></label>
+              <label>Working Max <input id="th-wrk-max" type="number" min="40" max="90" class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5" /></label>
+              <label>Strong Min <input id="th-str-min" type="number" min="50" max="95" class="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5" /></label>
+            </div>
+            <button type="submit" class="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold">Save Rubric Thresholds</button>
+          </form>
+        </div>
+        <div class="lg:col-span-7 sp-card p-6 space-y-4">
+          <h2 class="text-base font-bold text-slate-900">Create Assessment Question</h2>
+          <form id="add-question-form" class="space-y-3 text-xs">
+            <div class="grid sm:grid-cols-3 gap-2">
+              <select id="q-cat" class="rounded-lg border border-slate-300 px-2.5 py-2"><option value="coding">Coding</option><option value="case_study">Case Study</option><option value="voice">Voice</option><option value="mini_project">Mini Project</option></select>
+              <input id="q-skill" type="text" required placeholder="Skill Name" class="rounded-lg border border-slate-300 px-2.5 py-2" />
+              <select id="q-diff" class="rounded-lg border border-slate-300 px-2.5 py-2"><option value="Beginner">Beginner</option><option value="Working">Working</option><option value="Strong">Strong</option></select>
+            </div>
+            <input id="q-title" type="text" required placeholder="Assessment Title" class="w-full rounded-lg border border-slate-300 px-3 py-2" />
+            <textarea id="q-instr" rows="2" required placeholder="Instructions & prompt..." class="w-full rounded-lg border border-slate-300 px-3 py-2"></textarea>
+            <button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold">Publish Question</button>
+          </form>
+          <div id="admin-questions-list" class="space-y-2 text-xs pt-2 border-t border-slate-200"></div>
+        </div>
+      </section>
+
+      <section id="tab-submissions" class="hidden space-y-6">
+        <div class="sp-card p-6 space-y-3">
+          <h2 class="text-base font-bold text-rose-700">Flagged Result Review Queue</h2>
+          <div id="admin-flagged-list" class="space-y-3 text-xs"></div>
+        </div>
+        <div class="sp-card p-6 space-y-3">
+          <h2 class="text-base font-bold text-slate-900">All Monitored Submissions</h2>
+          <div id="admin-submissions-list" class="divide-y divide-slate-100 text-xs"></div>
+        </div>
+      </section>
+
+      <section id="tab-credentials" class="hidden sp-card p-6 space-y-4">
+        <h2 class="text-base font-bold text-slate-900">Credential Management (Revoke / Reinstate)</h2>
+        <div id="admin-creds-list" class="space-y-2.5 text-xs"></div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module">
+    import { ENDPOINTS } from './js/config.js';
+    import { apiRequest, ensureDemoCredentialSignatures, escapeHtml, formatDate, showToast } from './js/api.js';
+    import { requireAuth } from './js/auth.js';
+    import { loadDemoState, saveDemoState } from './js/demo-data.js';
+    import { renderAppShell } from './js/layout.js';
+
+    const user = requireAuth(['admin']);
+    if (!user) throw new Error('Redirecting');
+    await renderAppShell({ activePage: 'admin-dashboard.html', pageTitle: 'Admin Console' });
+    await ensureDemoCredentialSignatures();
+
+    let analyticsChart = null;
+
+    // Tab switching
+    document.querySelectorAll('#admin-tabs button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-tab');
+        document.querySelectorAll('#admin-tabs button').forEach((b) => {
+          const active = b.getAttribute('data-tab') === target;
+          b.className = `px-3.5 py-2 rounded-xl text-xs font-semibold border ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200'}`;
+        });
+        ['analytics', 'users', 'skills', 'assessments', 'submissions', 'credentials'].forEach((t) => {
+          document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== target);
+        });
+      });
+    });
+
+    async function renderAdmin() {
+      const state = await apiRequest(ENDPOINTS.adminAnalytics, { method: 'GET' }, (s) => s);
+
+      document.getElementById('admin-kpis').innerHTML = [
+        { label: 'Total Users', value: state.adminUsers.length },
+        { label: 'Assessments Catalog', value: state.assessments.length },
+        { label: 'Total Submissions', value: state.attempts.length },
+        { label: 'Flagged Reviews', value: state.flaggedSubmissions.filter((f) => f.status === 'pending_review').length },
+        { label: 'Active Credentials', value: state.credentials.filter((c) => c.status === 'valid').length },
+      ]
+        .map((k) => `<div class="sp-card p-4"><div class="text-xs text-slate-500">${k.label}</div><div class="text-2xl font-extrabold text-slate-900 mt-1">${k.value}</div></div>`)
+        .join('');
+
+      // Chart
+      const counts = { Beginner: 0, Working: 0, Strong: 0 };
+      state.attempts.forEach((a) => { counts[a.skill_level] = (counts[a.skill_level] || 0) + 1; });
+      if (analyticsChart) analyticsChart.destroy();
+      analyticsChart = new Chart(document.getElementById('admin-analytics-chart'), {
+        type: 'bar',
+        data: {
+          labels: ['Beginner', 'Working', 'Strong'],
+          datasets: [{ label: 'Submissions by Skill Level', data: [counts.Beginner, counts.Working, counts.Strong], backgroundColor: ['#f59e0b', '#4f46e5', '#10b981'], borderRadius: 8 }],
+        },
+        options: { responsive: true, maintainAspectRatio: false },
+      });
+
+      // Users
+      document.getElementById('admin-users-tbody').innerHTML = state.adminUsers
+        .map(
+          (u) => `<tr>
+            <td class="py-3 pr-4 font-semibold text-slate-900">${escapeHtml(u.name)}</td>
+            <td class="py-3 pr-4 text-slate-600">${escapeHtml(u.email)}</td>
+            <td class="py-3 pr-4 uppercase font-semibold text-indigo-600">${escapeHtml(u.role)}</td>
+            <td class="py-3 pr-4"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">${escapeHtml(u.status)}</span></td>
+            <td class="py-3"><button type="button" data-toggle-user="${escapeHtml(u.id)}" class="px-2.5 py-1 rounded border border-slate-300 font-semibold hover:bg-slate-100">${u.status === 'active' ? 'Suspend' : 'Activate'}</button></td>
+          </tr>`
+        )
+        .join('');
+
+      document.querySelectorAll('[data-toggle-user]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const s = loadDemoState();
+          const target = s.adminUsers.find((x) => x.id === btn.getAttribute('data-toggle-user'));
+          if (target) target.status = target.status === 'active' ? 'suspended' : 'active';
+          saveDemoState(s);
+          showToast('User status updated.', 'success');
+          renderAdmin();
+        });
+      });
+
+      // Skills & Roles
+      document.getElementById('admin-skills-list').innerHTML = state.skillsCatalog
+        .map((sk) => `<div class="p-2.5 rounded-lg border border-slate-200 flex justify-between items-center"><span><strong>${escapeHtml(sk.name)}</strong> (${escapeHtml(sk.category)})</span><span class="text-emerald-600 font-semibold">${sk.active ? 'Active' : 'Inactive'}</span></div>`)
+        .join('');
+      document.getElementById('admin-roles-list').innerHTML = state.jobRoles
+        .map((r) => `<div class="p-2.5 rounded-lg border border-slate-200"><div class="font-bold text-slate-900">${escapeHtml(r.title)}</div><div class="text-slate-500">${escapeHtml(r.description)}</div></div>`)
+        .join('');
+
+      // Thresholds & Questions
+      document.getElementById('th-beg-max').value = state.thresholds.beginner.max;
+      document.getElementById('th-wrk-min').value = state.thresholds.working.min;
+      document.getElementById('th-wrk-max').value = state.thresholds.working.max;
+      document.getElementById('th-str-min').value = state.thresholds.strong.min;
+
+      document.getElementById('admin-questions-list').innerHTML = state.assessments
+        .map((a) => `<div class="p-2.5 rounded-lg border border-slate-200 flex justify-between gap-2"><span><strong>${escapeHtml(a.title)}</strong> (${escapeHtml(a.category)} • ${escapeHtml(a.difficulty)})</span><span class="text-slate-500">${escapeHtml(a.skill_name)}</span></div>`)
+        .join('');
+
+      // Flagged & Submissions
+      document.getElementById('admin-flagged-list').innerHTML = state.flaggedSubmissions
+        .map(
+          (f) => `<div class="p-3.5 rounded-xl border border-rose-200 bg-rose-50/50 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="font-bold text-slate-900">${escapeHtml(f.assessment_title)} — ${escapeHtml(f.learner_name)} (Score: ${f.score})</div>
+              <div class="text-rose-800">${escapeHtml(f.reason)} • Status: <strong>${escapeHtml(f.status)}</strong></div>
+            </div>
+            <div class="flex gap-2">
+              <button type="button" data-flag-id="${escapeHtml(f.id)}" data-flag-act="cleared" class="px-3 py-1 rounded bg-emerald-600 text-white font-semibold">Clear</button>
+              <button type="button" data-flag-id="${escapeHtml(f.id)}" data-flag-act="invalidated" class="px-3 py-1 rounded bg-rose-600 text-white font-semibold">Invalidate</button>
+            </div>
+          </div>`
+        )
+        .join('');
+
+      document.querySelectorAll('[data-flag-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const s = loadDemoState();
+          const item = s.flaggedSubmissions.find((x) => x.id === btn.getAttribute('data-flag-id'));
+          if (item) item.status = btn.getAttribute('data-flag-act');
+          saveDemoState(s);
+          showToast('Flagged submission updated.', 'success');
+          renderAdmin();
+        });
+      });
+
+      document.getElementById('admin-submissions-list').innerHTML = state.attempts
+        .map((a) => `<div class="py-2.5 flex justify-between"><span><strong>${escapeHtml(a.assessment_title)}</strong> (${escapeHtml(a.skill_name)}) • ${formatDate(a.submitted_at)}</span><span class="font-bold text-indigo-600">${a.overall_score}/100 (${escapeHtml(a.skill_level)})</span></div>`)
+        .join('');
+
+      // Credentials
+      document.getElementById('admin-creds-list').innerHTML = state.credentials
+        .map(
+          (c) => `<div class="p-3 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-bold text-slate-900">${escapeHtml(c.id)} — ${escapeHtml(c.skill_name)} (${escapeHtml(c.skill_level)})</div>
+              <div class="text-slate-500">${escapeHtml(c.learner_identifier)} • Status: <strong class="uppercase">${escapeHtml(c.status)}</strong></div>
+            </div>
+            <button type="button" data-cred-toggle="${escapeHtml(c.id)}" class="px-3 py-1.5 rounded-lg border font-semibold ${c.status === 'valid' ? 'border-rose-300 text-rose-700 hover:bg-rose-50' : 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'}">
+              ${c.status === 'valid' ? 'Revoke Credential' : 'Reinstate Credential'}
+            </button>
+          </div>`
+        )
+        .join('');
+
+      document.querySelectorAll('[data-cred-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const s = loadDemoState();
+          const c = s.credentials.find((x) => x.id === btn.getAttribute('data-cred-toggle'));
+          if (c) c.status = c.status === 'valid' ? 'revoked' : 'valid';
+          saveDemoState(s);
+          showToast('Credential status updated.', 'success');
+          renderAdmin();
+        });
+      });
+    }
+
+    document.getElementById('add-skill-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = loadDemoState();
+      s.skillsCatalog.push({
+        id: `sk-${Date.now()}`,
+        name: document.getElementById('new-skill-name').value.trim(),
+        category: document.getElementById('new-skill-cat').value.trim(),
+        active: true,
+      });
+      saveDemoState(s);
+      e.target.reset();
+      showToast('Skill added.', 'success');
+      renderAdmin();
+    });
+
+    document.getElementById('add-role-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = loadDemoState();
+      s.jobRoles.push({
+        id: `role-${Date.now()}`,
+        title: document.getElementById('new-role-title').value.trim(),
+        description: document.getElementById('new-role-desc').value.trim(),
+        required_skills: [{ name: 'Python Fundamentals', min_level: 'Working', min_score: 60 }],
+        source_type: 'sample_reference',
+      });
+      saveDemoState(s);
+      e.target.reset();
+      showToast('Job role added.', 'success');
+      renderAdmin();
+    });
+
+    document.getElementById('threshold-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = loadDemoState();
+      s.thresholds = {
+        beginner: { min: 0, max: Number(document.getElementById('th-beg-max').value), label: 'Beginner' },
+        working: { min: Number(document.getElementById('th-wrk-min').value), max: Number(document.getElementById('th-wrk-max').value), label: 'Working' },
+        strong: { min: Number(document.getElementById('th-str-min').value), max: 100, label: 'Strong' },
+      };
+      saveDemoState(s);
+      showToast('Skill thresholds updated!', 'success');
+    });
+
+    document.getElementById('add-question-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const s = loadDemoState();
+      s.assessments.push({
+        id: `asm-${Date.now()}`,
+        category: document.getElementById('q-cat').value,
+        skill_name: document.getElementById('q-skill').value.trim(),
+        difficulty: document.getElementById('q-diff').value,
+        title: document.getElementById('q-title').value.trim(),
+        instructions: document.getElementById('q-instr').value.trim(),
+        time_estimate: '20 mins',
+        evaluation_criteria: ['Correctness & practical reasoning', 'Clear explanation'],
+      });
+      saveDemoState(s);
+      e.target.reset();
+      showToast('Assessment question published!', 'success');
+      renderAdmin();
+    });
+
+    await renderAdmin();
+  </script>
+</body>
+</html>
