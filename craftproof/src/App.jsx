@@ -3,7 +3,6 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { getStoredUser } from './services/authService';
 import { getLang, setLang } from './services/craftService';
 
-import Home from './pages/Home';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Onboarding from './pages/Onboarding';
@@ -19,11 +18,19 @@ import Settings from './pages/Settings';
 
 function Protected({ roles, children }) {
   const user = getStoredUser();
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/" replace />;
   if (roles && !roles.includes(user.role)) {
     return <Navigate to={user.role === 'recruiter' ? '/recruiter' : '/dashboard'} replace />;
   }
   return children;
+}
+
+function RootEntry({ lang, onLangChange }) {
+  const user = getStoredUser();
+  if (user) {
+    return <Navigate to={user.role === 'recruiter' ? '/recruiter' : '/dashboard'} replace />;
+  }
+  return <Login lang={lang} onLangChange={onLangChange} />;
 }
 
 export default function App() {
@@ -36,7 +43,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Home lang={lang} onLangChange={handleLang} />} />
+        <Route path="/" element={<RootEntry lang={lang} onLangChange={handleLang} />} />
         <Route path="/login" element={<Login lang={lang} onLangChange={handleLang} />} />
         <Route path="/register" element={<Register lang={lang} onLangChange={handleLang} />} />
         <Route path="/verify" element={<Verify lang={lang} onLangChange={handleLang} />} />

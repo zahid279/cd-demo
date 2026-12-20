@@ -54,6 +54,9 @@ export default function Login({ lang, onLangChange }) {
               <button type="button" className="btn btn-sm" onClick={() => handleDemo('divya@proofcraft.demo')}>Learner (ಕನ್ನಡ)</button>
               <button type="button" className="btn btn-sm" onClick={() => handleDemo('recruiter1@proofcraft.demo')}>Recruiter</button>
             </div>
+            <div className="xs muted" style={{ textAlign: 'center', paddingTop: 4 }}>
+              Employer checking a badge? <Link to="/verify" style={{ color: 'var(--primary)', fontWeight: 700 }}>Verify Credential →</Link>
+            </div>
           </div>
         </div>
       </div>

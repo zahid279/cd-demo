@@ -36,7 +36,7 @@ export default function Layout({ title = '', lang, onLangChange, children, hideS
 
   const handleLogout = async () => {
     await logoutAccount();
-    navigate('/login');
+    navigate('/');
   };
 
   const navItems = user?.role === 'recruiter'
@@ -61,7 +61,7 @@ export default function Layout({ title = '', lang, onLangChange, children, hideS
           {user && !hideSidebar && (
             <button type="button" className="btn btn-sm menu-toggle" onClick={() => setMenuOpen((v) => !v)} aria-label="Menu">☰</button>
           )}
-          <Link to="/" className="brand">
+          <Link to={user ? (user.role === 'recruiter' ? '/recruiter' : '/dashboard') : '/'} className="brand">
             <span className="brand-badge">PC</span>
             <span>ProofCraft</span>
           </Link>
@@ -81,7 +81,7 @@ export default function Layout({ title = '', lang, onLangChange, children, hideS
           {user ? (
             <button type="button" className="btn btn-sm" onClick={handleLogout}>Logout</button>
           ) : (
-            <Link to="/login" className="btn btn-sm btn-primary">Login</Link>
+            <Link to="/verify" className="btn btn-sm">Verify Credential</Link>
           )}
         </div>
       </header>
