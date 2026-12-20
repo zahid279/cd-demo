@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Portable Proof — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main class="main-pane stack-lg">
+      <div class="between">
+        <div>
+          <h1 data-i18n="proof_title">Portable Proof & Credentials</h1>
+          <p class="sm muted" data-i18n="proof_subtitle" style="margin-top:4px"></p>
+        </div>
+        <a href="verify.html" class="btn btn-sm">Public Verifier →</a>
+      </div>
+
+      <section id="priv-panel" class="card stack no-print" style="gap:10px">
+        <div class="between">
+          <div><h3>Sharing & Privacy Controls</h3><p class="xs muted">Choose what recruiters and public verification links can view.</p></div>
+          <div class="row">
+            <select id="vis" style="width:auto">
+              <option value="public">Public (Link + Recruiters)</option>
+              <option value="recruiters">Recruiters Only</option>
+              <option value="private">Private (Hidden)</option>
+            </select>
+            <button id="copy-link" type="button" class="btn btn-sm btn-primary">Copy Share Link</button>
+          </div>
+        </div>
+        <div class="row xs">
+          <label class="row" style="gap:6px"><input id="s-assm" type="checkbox" style="width:auto" /><span>Show Assessments</span></label>
+          <label class="row" style="gap:6px"><input id="s-proj" type="checkbox" style="width:auto" /><span>Show Projects</span></label>
+          <label class="row" style="gap:6px"><input id="s-cred" type="checkbox" style="width:auto" /><span>Show Credentials</span></label>
+        </div>
+      </section>
+
+      <div id="content" class="stack-lg"></div>
+    </main>
+  </div>
+
+  <div id="p-modal" class="modal-bg hidden">
+    <form id="p-form" class="card stack" style="width:100%;max-width:440px">
+      <h2>Add Project Evidence</h2>
+      <input id="pt" required class="input" placeholder="Project title" />
+      <textarea id="pd" rows="3" required class="input" placeholder="Architecture & problem solved..."></textarea>
+      <textarea id="pc" rows="2" required class="input" placeholder="Your personal contribution..."></textarea>
+      <input id="pr" type="url" class="input" placeholder="https://github.com/username/repo" />
+      <input id="pf" type="file" accept=".png,.jpg,.jpeg,.pdf,.txt,.md" class="xs" />
+      <div class="row" style="justify-content:flex-end">
+        <button id="pcancel" type="button" class="btn btn-sm">Cancel</button>
+        <button type="submit" class="btn btn-sm btn-primary">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <script type="module">
+    import { api, escapeHtml, formatDate, getUser, levelBadge, renderShell, requireRole, toast } from './js/core.js';
+    import { renderQrSvg } from './js/qr.js';
+
+    const viewId = new URLSearchParams(location.search).get('user');
+    const me = viewId ? getUser() : await requireRole(['learner', 'recruiter', 'admin']);
+    if (!viewId && !me) throw new Error('auth');
+    await renderShell({ active: 'portfolio.html', title: 'Portable Proof' });
+
+    if (viewId || me?.role !== 'learner') document.getElementById('priv-panel').classList.add('hidden');
+
+    async function load() {
+      const box = document.getElementById('content');
+      try {
+        const d = viewId ? await api(`/api/portfolios/${encodeURIComponent(viewId)}`) : await api('/api/learner/portfolio');
+        const profile = d.learner || d.user;
+        const isOwner = !viewId && me?.role === 'learner';
+        if (isOwner) {
+          document.getElementById('vis').value = profile.profile_visibility || 'public';
+          document.getElementById('s-assm').checked = profile.privacy?.show_assessments !== false;
+          document.getElementById('s-proj').checked = profile.privacy?.show_projects !== false;
+          document.getElementById('s-cred').checked = profile.privacy?.show_credentials !== false;
+        }
+
+        const creds = d.credentials || [];
+        box.innerHTML = `
+          <section class="card between">
+            <div class="stack" style="gap:6px">
+              <div class="xs" style="color:var(--primary);font-weight:700">${viewId ? 'SHARED SKILL PROFILE' : 'PORTABLE PROOF'} • INDEPENDENT OF COLLEGE & MARKS</div>
+              <h2 style="font-size:1.45rem">${escapeHtml(profile.display_name)}</h2>
+              <div class="sm muted">Target Role: ${escapeHtml(profile.interested_role)}</div>
+              ${profile.learning_goals ? `<p class="xs muted">${escapeHtml(profile.learning_goals)}</p>` : ''}
+            </div>
+            <div class="row">
+              ${profile.github_url ? `<a href="${escapeHtml(profile.github_url)}" target="_blank" rel="noopener" class="btn btn-sm">GitHub ↗</a>` : ''}
+              ${isOwner ? `<button id="add-p" class="btn btn-sm btn-primary">+ Add Project</button>` : ''}
+            </div>
+          </section>
+
+          <section class="card stack" style="gap:12px">
+            <div class="between"><h3>Ed25519 Signed Credentials (${creds.length})</h3><span class="xs muted">Scan QR or verify in seconds</span></div>
+            <div class="grid-2">
+              ${creds.map((c) => {
+                const vUrl = `${location.origin}/verify.html?id=${encodeURIComponent(c.credential_id)}`;
+                return `
+                  <article class="card stack" style="padding:14px;gap:10px">
+                    <div class="between" style="align-items:flex-start;flex-wrap:nowrap">
+                      <div>
+                        <div class="mono xs muted">${escapeHtml(c.credential_id)}</div>
+                        <h3 style="margin-top:2px">${escapeHtml(c.skill_name)}</h3>
+                        <span class="${levelBadge(c.skill_level)}" style="margin-top:6px">${escapeHtml(c.skill_level)} (${c.score}/100)</span>
+                        <div class="xs muted" style="margin-top:6px">Issued ${escapeHtml(c.issue_date)} • ${c.is_revoked ? '<strong style="color:var(--rose)">REVOKED</strong>' : '<strong style="color:var(--emerald)">VALID</strong>'}</div>
+                      </div>
+                      <div>${renderQrSvg(vUrl, 82)}</div>
+                    </div>
+                    <div class="between">
+                      <a href="${vUrl}" class="btn btn-sm btn-primary">Verify</a>
+                      <button data-copy="${vUrl}" class="btn btn-sm">Copy URL</button>
+                      ${isOwner && !c.is_revoked ? `<button data-rev="${escapeHtml(c.credential_id)}" class="btn btn-sm">Revoke</button>` : ''}
+                    </div>
+                  </article>`;
+              }).join('') || '<p class="xs muted">Score 60+ on any assessment to earn a signed credential.</p>'}
+            </div>
+          </section>
+
+          <section class="card stack" style="gap:10px">
+            <h3>Demonstrated Skills</h3>
+            <div class="grid-3">${(d.skills || []).map((s) => `<div style="padding:10px;border:1px solid var(--border);border-radius:10px" class="between"><div><strong class="sm">${escapeHtml(s.skill_name)}</strong><div class="xs muted">${s.latest_score}/100</div></div><span class="${levelBadge(s.latest_level)}">${escapeHtml(s.latest_level)}</span></div>`).join('') || '<p class="xs muted">None yet.</p>'}</div>
+          </section>
+
+          <section class="card stack" style="gap:10px">
+            <h3>Projects & Evidence</h3>
+            <div class="grid-2">${(d.projects || []).map((pr) => `<div style="padding:12px;border:1px solid var(--border);border-radius:10px" class="stack"><div class="between"><strong>${escapeHtml(pr.title)}</strong>${isOwner ? `<button data-del="${pr.id}" class="btn btn-sm">Delete</button>` : ''}</div><p class="xs muted">${escapeHtml(pr.description)}</p><div class="row xs">${pr.repository_url ? `<a href="${escapeHtml(pr.repository_url)}" target="_blank" rel="noopener" style="color:var(--primary);font-weight:700">Repo ↗</a>` : ''}${pr.evidence_file_url ? `<a href="${escapeHtml(pr.evidence_file_url)}" target="_blank" rel="noopener" style="color:var(--emerald);font-weight:700">Artifact ↗</a>` : ''}</div></div>`).join('') || '<p class="xs muted">No projects listed.</p>'}</div>
+          </section>
+
+          <section class="card stack" style="gap:8px">
+            <h3>Assessed Evidence History</h3>
+            <div>${(d.attempts || []).map((a) => `<div class="between" style="padding:8px 0;border-bottom:1px solid var(--border)"><div><strong class="sm">${escapeHtml(a.assessment_title)}</strong><div class="xs muted">${escapeHtml(a.skill_name)} • ${formatDate(a.created_at)}</div></div><span class="${levelBadge(a.skill_level)}">${a.overall_score}/100</span></div>`).join('') || '<p class="xs muted">Hidden or none recorded.</p>'}</div>
+          </section>`;
+
+        document.getElementById('add-p')?.addEventListener('click', () => document.getElementById('p-modal').classList.remove('hidden'));
+        box.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+          await navigator.clipboard?.writeText(b.getAttribute('data-copy')).catch(() => {});
+          toast('Verification link copied!', 'success');
+        }));
+        box.querySelectorAll('[data-rev]').forEach((b) => b.addEventListener('click', async () => {
+          await api(`/api/credentials/${encodeURIComponent(b.getAttribute('data-rev'))}/revoke`, { method: 'POST', body: { reason: 'Revoked by learner' } });
+          toast('Credential revoked.', 'info'); load();
+        }));
+        box.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+          await api(`/api/learner/projects/${b.getAttribute('data-del')}`, { method: 'DELETE' });
+          toast('Deleted.', 'success'); load();
+        }));
+      } catch (ex) {
+        box.innerHTML = `<div class="banner banner-err">${escapeHtml(ex.message)}</div>`;
+      }
+    }
+
+    async function savePriv() {
+      await api('/api/learner/portfolio', {
+        method: 'PATCH',
+        body: {
+          profile_visibility: document.getElementById('vis').value,
+          privacy: {
+            show_assessments: document.getElementById('s-assm').checked,
+            show_projects: document.getElementById('s-proj').checked,
+            show_credentials: document.getElementById('s-cred').checked,
+          },
+        },
+      });
+      toast('Visibility updated.', 'success');
+    }
+    ['vis', 's-assm', 's-proj', 's-cred'].forEach((id) => document.getElementById(id)?.addEventListener('change', savePriv));
+    document.getElementById('copy-link')?.addEventListener('click', async () => {
+      await navigator.clipboard?.writeText(`${location.origin}${location.pathname}?user=${me?.id}`).catch(() => {});
+      toast('Share URL copied!', 'success');
+    });
+
+    document.getElementById('pcancel').addEventListener('click', () => document.getElementById('p-modal').classList.add('hidden'));
+    document.getElementById('p-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData();
+      fd.append('title', document.getElementById('pt').value.trim());
+      fd.append('description', document.getElementById('pd').value.trim());
+      fd.append('contribution', document.getElementById('pc').value.trim());
+      fd.append('repository_url', document.getElementById('pr').value.trim());
+      const f = document.getElementById('pf').files?.[0];
+      if (f) fd.append('evidence', f);
+      await api('/api/learner/projects', { method: 'POST', body: fd, isFormData: true });
+      document.getElementById('p-modal').classList.add('hidden');
+      e.target.reset();
+      toast('Project added!', 'success'); load();
+    });
+    load();
+  </script>
+</body>
+</html>

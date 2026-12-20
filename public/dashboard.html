@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Overview — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main class="main-pane stack-lg">
+      <div class="between">
+        <div>
+          <h1 id="welcome" data-i18n="dash_title">Your Progress Overview</h1>
+          <p id="sub" class="sm muted" style="margin-top:4px"></p>
+        </div>
+        <a href="assessments.html" class="btn btn-primary">+ Assess Skill</a>
+      </div>
+
+      <div id="kpis" class="grid-4"></div>
+
+      <div class="grid-2">
+        <div id="rec-card" class="card stack" style="gap:10px"></div>
+        <div class="card stack" style="gap:10px">
+          <div class="between"><h3 data-i18n="dash_growth">Skill Growth Over Time</h3><a href="roadmap.html" class="xs" style="color:var(--primary);font-weight:700">Gap & Roadmap →</a></div>
+          <div id="growth-svg"></div>
+        </div>
+      </div>
+
+      <div class="card stack" style="gap:10px">
+        <div class="between"><h3>Recent Assessments</h3><a href="portfolio.html" class="xs" style="color:var(--primary);font-weight:700">Portable Proof →</a></div>
+        <div id="activity"></div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module">
+    import { api, escapeHtml, formatDate, levelBadge, renderGrowthSvg, renderShell, requireRole, setUser } from './js/core.js';
+    const user = await requireRole(['learner']);
+    if (!user) throw new Error('auth');
+    await renderShell({ active: 'dashboard.html', title: 'Overview' });
+
+    const d = await api('/api/learner/dashboard');
+    setUser(d.user);
+    document.getElementById('welcome').textContent = `Welcome, ${d.user.display_name}`;
+    document.getElementById('sub').textContent = `Target Role: ${d.user.interested_role}`;
+
+    document.getElementById('kpis').innerHTML = [
+      ['Overall Score', `${d.overall_score}/100`, d.overall_level],
+      ['Skills Proven', d.skills_demonstrated_count, `${d.assessments_completed} attempt(s)`],
+      ['Roadmap Progress', `${d.roadmap_progress_pct}%`, 'Weekly plan'],
+      ['Credentials', d.credentials_count, 'Ed25519 signed'],
+    ].map(([l, v, s]) => `<div class="card"><div class="xs muted">${l}</div><div style="font-size:1.55rem;font-weight:800;margin:4px 0">${escapeHtml(v)}</div><div class="xs" style="color:var(--primary);font-weight:700">${escapeHtml(s)}</div></div>`).join('');
+
+    const rc = d.recommended_challenge;
+    document.getElementById('rec-card').innerHTML = rc
+      ? `<div class="xs" style="color:var(--primary);font-weight:700" data-i18n="dash_next">RECOMMENDED NEXT CHALLENGE</div>
+         <h2>${escapeHtml(rc.title)}</h2>
+         <p class="xs muted">${escapeHtml(rc.skill_name)} • <strong>${escapeHtml(rc.difficulty)}</strong> • ${escapeHtml(rc.time_estimate)}</p>
+         <p class="xs muted">${escapeHtml(d.adaptive_reason)}</p>
+         <div><a href="assessments.html?id=${rc.id}" class="btn btn-primary btn-sm">Start Challenge →</a></div>`
+      : '<p class="xs muted">All challenges completed.</p>';
+
+    const pts = (d.charts?.skill_progress?.values || []).map((v, i) => ({
+      score: v,
+      label: (d.charts.skill_progress.labels[i] || '').slice(5),
+    }));
+    document.getElementById('growth-svg').innerHTML = renderGrowthSvg(pts, 155);
+
+    document.getElementById('activity').innerHTML = (d.recent_activity || []).map((a) => `
+      <div class="between" style="padding:10px 0;border-bottom:1px solid var(--border)">
+        <div><strong class="sm">${escapeHtml(a.assessment_title)}</strong><div class="xs muted">${escapeHtml(a.skill_name)} • ${formatDate(a.created_at)}</div></div>
+        <div class="row">
+          <span class="${levelBadge(a.skill_level)}">${a.overall_score}/100 (${escapeHtml(a.skill_level)})</span>
+          <a href="result.html?attempt=${a.id}" class="xs" style="color:var(--primary);font-weight:700">Why? →</a>
+        </div>
+      </div>`).join('') || '<p class="xs muted">No assessments taken yet.</p>';
+  </script>
+</body>
+</html>

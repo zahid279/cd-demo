@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Login — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <main class="container" style="flex:1;display:flex;align-items:center;justify-content:center;padding:24px 16px">
+    <div class="stack" style="width:100%;max-width:420px">
+      <div class="card stack" style="gap:14px">
+        <div><h1>Sign in</h1><p class="sm muted" style="margin-top:4px">Access your ProofCraft workspace.</p></div>
+        <div id="err" class="banner banner-err hidden"></div>
+        <form id="login-form" class="stack" style="gap:12px">
+          <div><label class="xs" style="font-weight:700">Email</label><input id="email" type="email" class="input" required /></div>
+          <div><label class="xs" style="font-weight:700">Password</label><input id="password" type="password" class="input" required /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%">Login</button>
+        </form>
+        <p class="xs muted" style="text-align:center">New here? <a href="register.html" style="color:var(--primary);font-weight:700">Create an account</a></p>
+      </div>
+
+      <div class="card stack" style="gap:10px">
+        <div class="between xs"><strong>1-Click Demo Access</strong><span class="pill pill-beginner">Demo Only</span></div>
+        <div class="grid-3" style="gap:8px">
+          <button type="button" data-demo="aarav@proofcraft.demo" class="btn btn-sm">Learner (EN)</button>
+          <button type="button" data-demo="divya@proofcraft.demo" class="btn btn-sm">Learner (ಕನ್ನಡ)</button>
+          <button type="button" data-demo="recruiter1@proofcraft.demo" class="btn btn-sm">Recruiter</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script type="module">
+    import { api, homeForRole, renderShell, setUser } from './js/core.js';
+    await renderShell({ title: 'Login' });
+    const next = new URLSearchParams(location.search).get('next');
+    const err = document.getElementById('err');
+    async function doLogin(email, password) {
+      err.classList.add('hidden');
+      try {
+        const res = await api('/api/auth/login', { method: 'POST', body: { email, password } });
+        setUser(res.user);
+        location.href = next || homeForRole(res.user);
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.classList.remove('hidden');
+      }
+    }
+    document.getElementById('login-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      doLogin(document.getElementById('email').value.trim(), document.getElementById('password').value);
+    });
+    document.querySelectorAll('[data-demo]').forEach((b) => b.addEventListener('click', () => doLogin(b.getAttribute('data-demo'), 'DemoPassword123!')));
+  </script>
+</body>
+</html>

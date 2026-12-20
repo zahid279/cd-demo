@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verify Credential — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <main class="container stack-lg" style="max-width:720px;padding:36px 16px">
+    <div style="text-align:center" class="stack">
+      <span class="pill pill-working" style="margin:0 auto">Public Ed25519 Verifier</span>
+      <h1>Verify a Skill Credential</h1>
+      <p class="sm muted">Checks Ed25519 cryptographic signature, payload integrity, expiry & revocation in seconds.</p>
+    </div>
+
+    <div class="card stack" style="gap:10px">
+      <form id="v-form" class="row">
+        <input id="cid" class="input mono" style="flex:1" placeholder="Enter ID (e.g., PC-2026-PY-8F3A1C)" />
+        <button type="submit" class="btn btn-primary">Verify</button>
+      </form>
+      <div class="row xs muted">
+        <span>Sample IDs:</span>
+        <button type="button" data-sample="PC-2026-PY-8F3A1C" class="btn btn-sm mono">PC-2026-PY-8F3A1C</button>
+        <button type="button" data-sample="PC-2026-API-4B92E0" class="btn btn-sm mono">PC-2026-API-4B92E0</button>
+      </div>
+    </div>
+
+    <div id="v-res" class="hidden card stack"></div>
+
+    <div class="banner xs">
+      <strong>Tamper-Resistant Proof:</strong> A plain database row or QR code alone is never tamper-proof. ProofCraft signs canonical credential claims with Ed25519 on the server so any modification fails verification.
+    </div>
+  </main>
+
+  <script type="module">
+    import { escapeHtml, renderShell } from './js/core.js';
+    await renderShell({ title: 'Verify Credential' });
+    const badges = {
+      valid: ['VALID CREDENTIAL', 'pill pill-strong'],
+      revoked: ['REVOKED', 'pill pill-danger'],
+      expired: ['EXPIRED', 'pill pill-beginner'],
+      invalid: ['INVALID / TAMPERED', 'pill pill-danger'],
+    };
+
+    async function verify(id, tamper = false) {
+      if (!id) return;
+      document.getElementById('cid').value = id;
+      const d = await fetch(`/api/verify/${encodeURIComponent(id)}${tamper ? '?tamper=1' : ''}`).then((r) => r.json());
+      const [label, cls] = badges[d.status] || badges.invalid;
+      const box = document.getElementById('v-res');
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="between" style="border-bottom:1px solid var(--border);padding-bottom:12px">
+          <div><div class="mono xs muted">${escapeHtml(d.credential_id)}</div><h2>${escapeHtml(d.skill_name || 'Unknown')}</h2></div>
+          <span class="${cls}">${label}</span>
+        </div>
+        <p class="sm">${escapeHtml(d.reason)}</p>
+        ${d.learner_identifier ? `
+          <div class="grid-2 xs" style="background:var(--muted);padding:12px;border-radius:10px">
+            <div><span class="muted">Learner:</span> <strong>${escapeHtml(d.learner_identifier)}</strong></div>
+            <div><span class="muted">Level:</span> <strong>${escapeHtml(d.skill_level)} (${d.score}/100)</strong></div>
+            <div><span class="muted">Evidence:</span> <strong>${escapeHtml(d.assessment_reference)}</strong></div>
+            <div><span class="muted">Dates:</span> <strong>${escapeHtml(d.issue_date)} → ${escapeHtml(d.expires_at)}</strong></div>
+            <div class="mono" style="grid-column:1/-1;word-break:break-all;font-size:10px">Ed25519 (${escapeHtml(d.signing_key_id)}): ${escapeHtml(d.signature)}</div>
+          </div>
+          <div class="row">
+            <button id="tamper-btn" type="button" class="btn btn-sm btn-danger">Simulate Tamper</button>
+            <button id="orig-btn" type="button" class="btn btn-sm">Re-verify Original</button>
+          </div>` : ''}`;
+      document.getElementById('tamper-btn')?.addEventListener('click', () => verify(id, true));
+      document.getElementById('orig-btn')?.addEventListener('click', () => verify(id, false));
+    }
+
+    document.getElementById('v-form').addEventListener('submit', (e) => { e.preventDefault(); verify(document.getElementById('cid').value.trim()); });
+    document.querySelectorAll('[data-sample]').forEach((b) => b.addEventListener('click', () => verify(b.getAttribute('data-sample'))));
+    const qId = new URLSearchParams(location.search).get('id');
+    if (qId) verify(qId);
+  </script>
+</body>
+</html>

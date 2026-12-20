@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gap & Roadmap — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main class="main-pane stack-lg">
+      <div class="between">
+        <div>
+          <h1 data-i18n="gap_title">Skill Gap & Weekly Roadmap</h1>
+          <p class="sm muted" data-i18n="gap_subtitle" style="margin-top:4px"></p>
+        </div>
+        <div class="row">
+          <select id="role-sel" style="width:auto"></select>
+          <button id="gen-btn" class="btn btn-primary btn-sm">Generate Roadmap</button>
+        </div>
+      </div>
+
+      <!-- Assessed vs Self-Declared Skills -->
+      <div class="grid-2">
+        <div class="card stack" style="gap:10px">
+          <div class="between"><h3>Demonstrated Skills (Assessed)</h3><span class="pill pill-strong">Verified</span></div>
+          <div id="demo-skills" class="stack" style="gap:8px"></div>
+        </div>
+        <div class="card stack" style="gap:10px">
+          <div class="between"><h3>Self-Declared Skills</h3><span class="pill">Unverified</span></div>
+          <p class="xs muted">Onboarding claims carry zero score weight until assessed.</p>
+          <div id="self-skills" class="row"></div>
+          <div id="role-gap-box" class="stack" style="gap:8px;padding-top:8px;border-top:1px solid var(--border)"></div>
+        </div>
+      </div>
+
+      <!-- Roadmap Progress -->
+      <div class="card stack" style="gap:12px">
+        <div class="between">
+          <div><h2 id="rm-title">Personalized Roadmap</h2><p id="rm-sum" class="xs muted" style="margin-top:4px"></p></div>
+          <div style="text-align:right;min-width:150px">
+            <div id="pct" style="font-size:1.4rem;font-weight:900;color:var(--emerald)">0%</div>
+            <div class="progress-track"><div id="bar" class="progress-fill" style="background:var(--emerald)"></div></div>
+          </div>
+        </div>
+        <div id="weeks" class="stack"></div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module">
+    import { api, escapeHtml, getLang, levelBadge, renderShell, requireRole, toast } from './js/core.js';
+    const user = await requireRole(['learner']);
+    if (!user) throw new Error('auth');
+    await renderShell({ active: 'roadmap.html', title: 'Gap & Roadmap', onLangChange: () => load() });
+
+    const roleSel = document.getElementById('role-sel');
+    async function load() {
+      const d = await api('/api/learner/roadmap');
+      const lang = getLang();
+      roleSel.innerHTML = (d.roles || []).map((r) => `<option value="${r.id}">${escapeHtml(r.title)}</option>`).join('');
+      const rm = d.roadmap;
+      if (rm?.job_role_id) roleSel.value = String(rm.job_role_id);
+
+      document.getElementById('demo-skills').innerHTML = (d.demonstrated_skills || []).map((s) => `
+        <div style="padding:10px;border:1px solid var(--border);border-radius:10px">
+          <div class="between sm"><strong>${escapeHtml(s.skill_name)}</strong><span class="${levelBadge(s.latest_level)}">${s.latest_score}/100 (${escapeHtml(s.latest_level)})</span></div>
+          <div class="progress-track" style="margin:6px 0"><div class="progress-fill" style="width:${s.latest_score}%"></div></div>
+          <div class="xs muted">Growth: ${s.growth_delta >= 0 ? '+' : ''}${s.growth_delta} pts</div>
+        </div>`).join('') || '<p class="xs muted">Take an assessment first.</p>';
+
+      document.getElementById('self-skills').innerHTML = (d.self_declared_skills || []).map((s) => `<span class="pill">${escapeHtml(s)}</span>`).join('') || '<span class="xs muted">None</span>';
+
+      const selectedGap = (d.job_gaps || []).find((g) => g.id === Number(roleSel.value)) || (d.job_gaps || [])[0];
+      document.getElementById('role-gap-box').innerHTML = selectedGap ? `
+        <div class="between"><strong class="sm">${escapeHtml(selectedGap.title)}</strong><strong style="color:var(--primary)">${selectedGap.readiness_pct}% Ready</strong></div>
+        <div class="xs"><strong>Matching:</strong> ${selectedGap.matching_skills.map((m) => escapeHtml(m.skill_name)).join(', ') || 'None'}</div>
+        <div class="xs" style="color:var(--amber)"><strong>Missing / Gap:</strong> ${selectedGap.missing_skills.map((m) => `${escapeHtml(m.skill_name)} (${m.my_score}/${m.min_score})`).join(', ') || 'None'}</div>
+        <div class="xs muted">Sample role benchmark (no fake live openings claimed).</div>` : '';
+
+      if (!rm) return;
+      document.getElementById('rm-title').textContent = rm.title;
+      document.getElementById('rm-sum').textContent = lang === 'kn' && rm.summary_kn ? rm.summary_kn : rm.summary;
+      document.getElementById('pct').textContent = `${rm.progress_pct}%`;
+      document.getElementById('bar').style.width = `${rm.progress_pct}%`;
+
+      const byWeek = new Map();
+      (rm.tasks || []).forEach((t) => {
+        if (!byWeek.has(t.week_number)) byWeek.set(t.week_number, []);
+        byWeek.get(t.week_number).push(t);
+      });
+
+      document.getElementById('weeks').innerHTML = Array.from(byWeek.entries()).map(([wk, tasks]) => `
+        <div style="border:1px solid var(--border);border-radius:10px;padding:14px" class="stack">
+          <div class="between"><strong>Week ${wk}</strong><span class="xs muted">${tasks.filter((x) => x.completed).length}/${tasks.length} done</span></div>
+          ${tasks.map((t) => `
+            <div class="row" style="align-items:flex-start;flex-wrap:nowrap;padding:10px;border-radius:8px;background:var(--muted)">
+              <input type="checkbox" data-tid="${t.id}" ${t.completed ? 'checked' : ''} style="width:16px;height:16px;margin-top:3px;cursor:pointer" />
+              <div style="flex:1">
+                <div class="between"><strong class="sm" style="${t.completed ? 'text-decoration:line-through;opacity:0.6' : ''}">${escapeHtml(t.topic)}</strong><span class="xs muted">${escapeHtml(t.estimated_time)} • ${escapeHtml(t.expected_improvement)}</span></div>
+                <div class="xs muted">${escapeHtml(t.objective)}</div>
+                <a href="${escapeHtml(t.resource_url)}" target="_blank" rel="noopener" class="xs" style="color:var(--primary);font-weight:700">Free Resource: ${escapeHtml(t.resource_label)} ↗</a>
+              </div>
+            </div>`).join('')}
+        </div>`).join('');
+
+      document.querySelectorAll('[data-tid]').forEach((cb) => cb.addEventListener('change', async () => {
+        await api(`/api/learner/roadmap/tasks/${cb.getAttribute('data-tid')}`, { method: 'PATCH', body: { completed: cb.checked } });
+        toast(cb.checked ? 'Task completed!' : 'Task updated.', 'success');
+        load();
+      }));
+    }
+
+    document.getElementById('gen-btn').addEventListener('click', async () => {
+      await api('/api/learner/roadmap/generate', { method: 'POST', body: { job_role_id: Number(roleSel.value) } });
+      toast('Roadmap updated!', 'success');
+      load();
+    });
+    roleSel.addEventListener('change', load);
+    load();
+  </script>
+</body>
+</html>

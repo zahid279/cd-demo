@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assess — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main class="main-pane stack-lg">
+      <div class="between">
+        <div>
+          <h1 data-i18n="assess_title">Assess Your Practical Ability</h1>
+          <p class="sm muted" data-i18n="assess_subtitle" style="margin-top:4px"></p>
+        </div>
+        <div id="th-pill" class="pill"></div>
+      </div>
+
+      <div id="adaptive-box" class="banner banner-info"></div>
+
+      <section id="catalog" class="stack">
+        <div class="row" id="tabs">
+          <button type="button" data-cat="all" class="btn btn-sm btn-primary">All</button>
+          <button type="button" data-cat="coding" class="btn btn-sm">Code</button>
+          <button type="button" data-cat="case_study" class="btn btn-sm">Case Study</button>
+          <button type="button" data-cat="voice" class="btn btn-sm">Voice</button>
+          <button type="button" data-cat="mini_project" class="btn btn-sm">Mini-Project</button>
+        </div>
+        <div id="grid" class="grid-3"></div>
+      </section>
+
+      <section id="workspace" class="hidden"></section>
+    </main>
+  </div>
+
+  <script type="module">
+    import { api, applyI18n, escapeHtml, getLang, levelBadge, loadDraft, queueOfflineSubmission, renderShell, requireRole, saveDraft, toast } from './js/core.js';
+
+    const user = await requireRole(['learner']);
+    if (!user) throw new Error('auth');
+
+    const data = await api('/api/assessments');
+    const th = data.thresholds;
+    document.getElementById('th-pill').textContent = `Beginner 0–${th.beginner.max} • Working ${th.working.min}–${th.working.max} • Strong ${th.strong.min}–100`;
+
+    const all = data.assessments || [];
+    let currentCat = 'all';
+    let currentOpen = null;
+
+    const catMeta = {
+      coding: ['Code', 'pill-working'],
+      case_study: ['Case Study', 'pill-working'],
+      voice: ['Voice', 'pill-strong'],
+      mini_project: ['Mini-Project', 'pill-beginner'],
+    };
+
+    function renderAdaptive() {
+      const box = document.getElementById('adaptive-box');
+      if (!data.adaptive_recommendation?.assessment) return;
+      const a = data.adaptive_recommendation.assessment;
+      box.innerHTML = `
+        <div class="between">
+          <div>
+            <strong>Recommended Next: ${escapeHtml(a.title)}</strong>
+            <div class="xs muted" style="margin-top:2px">${escapeHtml(data.adaptive_recommendation.reason)}</div>
+          </div>
+          <button id="rec-start" class="btn btn-sm btn-primary">Start (${escapeHtml(a.difficulty)})</button>
+        </div>`;
+      document.getElementById('rec-start').addEventListener('click', () => openWorkspace(all.find((x) => x.id === a.id) || a));
+    }
+
+    function renderGrid() {
+      const lang = getLang();
+      const list = currentCat === 'all' ? all : all.filter((a) => a.category === currentCat);
+      document.getElementById('grid').innerHTML = list.map((a) => {
+        const [cl, cc] = catMeta[a.category] || [a.category, 'pill'];
+        const instr = lang === 'kn' && a.instructions_kn ? a.instructions_kn : a.instructions;
+        return `
+          <article class="card stack" style="justify-content:space-between">
+            <div class="stack" style="gap:10px">
+              <div class="between"><span class="pill ${cc}">${cl}</span><span class="${levelBadge(a.difficulty)}">${escapeHtml(a.difficulty)}</span></div>
+              <h3>${escapeHtml(a.title)}</h3>
+              <div class="xs muted">${escapeHtml(a.skill_name)} • ${escapeHtml(a.time_estimate)}</div>
+              <p class="xs muted">${escapeHtml(instr)}</p>
+            </div>
+            <button data-open="${a.id}" class="btn btn-primary" style="width:100%">Start →</button>
+          </article>`;
+      }).join('');
+
+      document.querySelectorAll('[data-open]').forEach((b) => {
+        b.addEventListener('click', () => openWorkspace(all.find((x) => x.id === Number(b.getAttribute('data-open')))));
+      });
+    }
+
+    document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => {
+      currentCat = b.getAttribute('data-cat');
+      document.querySelectorAll('#tabs button').forEach((x) => { x.className = x.getAttribute('data-cat') === currentCat ? 'btn btn-sm btn-primary' : 'btn btn-sm'; });
+      renderGrid();
+    }));
+
+    // Lightweight anti-cheat telemetry (non-punitive)
+    let telemetry = { paste_count: 0, typed_chars: 0, tab_switches: 0 };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && currentOpen) telemetry.tab_switches++;
+    });
+
+    function wireDraftAndTelemetry(el, assessmentId, field) {
+      el.addEventListener('paste', () => { telemetry.paste_count++; });
+      el.addEventListener('input', () => {
+        telemetry.typed_chars++;
+        const prev = loadDraft(assessmentId) || {};
+        saveDraft(assessmentId, { ...prev, [field]: el.value });
+      });
+    }
+
+    async function submitOrQueue(assessmentId, payload) {
+      if (!navigator.onLine) {
+        queueOfflineSubmission(assessmentId, payload);
+        toast('Offline: submission saved & queued to sync automatically.', 'warning');
+        return;
+      }
+      try {
+        const res = await api(`/api/assessments/${assessmentId}/submit`, { method: 'POST', body: payload });
+        toast('Evaluated!', 'success');
+        location.href = `result.html?attempt=${res.attempt_id}`;
+      } catch (ex) {
+        if (!ex.status) {
+          queueOfflineSubmission(assessmentId, payload);
+          toast('Connection dropped: queued offline for auto-sync.', 'warning');
+        } else {
+          toast(ex.message, 'error');
+        }
+      }
+    }
+
+    function openWorkspace(a) {
+      if (!a) return;
+      currentOpen = a;
+      telemetry = { paste_count: 0, typed_chars: 0, tab_switches: 0 };
+      const lang = getLang();
+      document.getElementById('catalog').classList.add('hidden');
+      const ws = document.getElementById('workspace');
+      ws.classList.remove('hidden');
+      const [cl, cc] = catMeta[a.category] || [a.category, 'pill'];
+      const instr = lang === 'kn' && a.instructions_kn ? a.instructions_kn : a.instructions;
+
+      ws.innerHTML = `
+        <div class="card stack-lg">
+          <div style="border-bottom:1px solid var(--border);padding-bottom:14px">
+            <button id="back-cat" class="btn btn-sm" style="margin-bottom:10px">← Back</button>
+            <div class="row"><span class="pill ${cc}">${cl}</span><span class="${levelBadge(a.difficulty)}">${escapeHtml(a.difficulty)}</span><span class="xs muted">${escapeHtml(a.skill_name)} • ${escapeHtml(a.time_estimate)}</span></div>
+            <h2 style="margin-top:8px">${escapeHtml(a.title)}</h2>
+          </div>
+          <div class="grid-2" style="align-items:start">
+            <div class="stack">
+              <div class="banner sm">${escapeHtml(instr)}</div>
+              ${a.examples?.length ? `<div class="card stack" style="padding:12px;gap:6px"><strong class="xs muted">EXAMPLES</strong>${a.examples.map((ex) => `<div class="mono xs">In: ${escapeHtml(ex.input)}<br/>Out: ${escapeHtml(ex.output)}</div>`).join('')}</div>` : ''}
+              <div class="card stack" style="padding:12px;gap:4px"><strong class="xs muted">RUBRIC CRITERIA</strong>${(a.criteria || []).map((c) => `<div class="xs">✓ ${escapeHtml(c)}</div>`).join('')}</div>
+              <div class="xs muted">Drafts auto-save locally on your device for patchy connectivity.</div>
+            </div>
+            <div id="pane"></div>
+          </div>
+        </div>`;
+
+      document.getElementById('back-cat').addEventListener('click', () => {
+        currentOpen = null;
+        ws.classList.add('hidden');
+        document.getElementById('catalog').classList.remove('hidden');
+      });
+
+      const pane = document.getElementById('pane');
+      const draft = loadDraft(a.id) || {};
+
+      if (a.category === 'coding') {
+        pane.innerHTML = `
+          <div class="stack">
+            <div class="between">
+              <span class="xs muted">Python 3 (Isolated Sandbox)</span>
+              <div class="row">
+                <button id="run-btn" type="button" class="btn btn-sm">▶ Run Tests</button>
+                <button id="sub-btn" type="button" class="btn btn-sm btn-primary">Submit</button>
+              </div>
+            </div>
+            <textarea id="code-ta" class="input code-box" spellcheck="false">${escapeHtml(draft.code ?? a.starter_code ?? '')}</textarea>
+            <textarea id="code-notes" rows="2" class="input" placeholder="Approach / time complexity notes...">${escapeHtml(draft.answer || '')}</textarea>
+            <div id="test-out" class="hidden card stack" style="padding:12px"></div>
+          </div>`;
+        const ta = document.getElementById('code-ta');
+        const notes = document.getElementById('code-notes');
+        ta.addEventListener('keydown', (e) => {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            const s = ta.selectionStart;
+            ta.value = ta.value.substring(0, s) + '    ' + ta.value.substring(ta.selectionEnd);
+            ta.selectionStart = ta.selectionEnd = s + 4;
+          }
+        });
+        wireDraftAndTelemetry(ta, a.id, 'code');
+        wireDraftAndTelemetry(notes, a.id, 'answer');
+
+        document.getElementById('run-btn').addEventListener('click', async () => {
+          try {
+            const res = await api(`/api/assessments/${a.id}/run`, { method: 'POST', body: { code: ta.value } });
+            const out = document.getElementById('test-out');
+            out.classList.remove('hidden');
+            out.innerHTML = `
+              <div class="between xs"><strong>Tests: ${res.passed_cases}/${res.total_cases}</strong><span class="pill pill-strong">${escapeHtml(res.sandbox_mode)}</span></div>
+              ${res.error ? `<div class="banner banner-err mono xs">${escapeHtml(res.error)}</div>` : ''}
+              ${(res.results || []).map((r) => `<div class="xs" style="padding:6px;border:1px solid var(--border);border-radius:8px"><div class="between"><strong>${escapeHtml(r.name)}</strong><strong style="color:${r.passed ? 'var(--emerald)' : 'var(--rose)'}">${r.passed ? 'PASS' : 'FAIL'}</strong></div><div class="mono muted">Expected: ${escapeHtml(r.expected)} | Got: ${escapeHtml(r.actual)}</div></div>`).join('')}`;
+          } catch (ex) { toast(ex.message, 'error'); }
+        });
+
+        document.getElementById('sub-btn').addEventListener('click', () => {
+          submitOrQueue(a.id, { code: ta.value, answer: notes.value, telemetry });
+        });
+      } else if (a.category === 'case_study') {
+        pane.innerHTML = `
+          <form id="cs-form" class="stack">
+            <div data-i18n="assess_case_prompt" class="banner banner-info"></div>
+            <textarea id="cs-ans" rows="7" required class="input" placeholder="1. Root cause...\n2. Diagnostic steps...\n3. Concrete fix & trade-offs...">${escapeHtml(draft.answer || '')}</textarea>
+            <button type="submit" class="btn btn-primary">Submit Case Study</button>
+          </form>`;
+        const ans = document.getElementById('cs-ans');
+        wireDraftAndTelemetry(ans, a.id, 'answer');
+        document.getElementById('cs-form').addEventListener('submit', (e) => {
+          e.preventDefault();
+          submitOrQueue(a.id, { answer: ans.value, telemetry });
+        });
+      } else if (a.category === 'voice') {
+        const hasSR = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+        let rec = null, chunks = [], blob = null, sr = null;
+        pane.innerHTML = `
+          <div class="stack">
+            <div data-i18n="assess_voice_prompt" class="banner banner-ok"></div>
+            <div class="row">
+              <button id="v-rec" type="button" class="btn btn-sm btn-danger">● Record</button>
+              <button id="v-stop" type="button" disabled class="btn btn-sm">■ Stop</button>
+              <span id="v-st" class="xs muted">${hasSR ? 'Live speech preview ready' : 'Audio capture + manual summary'}</span>
+            </div>
+            <audio id="v-audio" controls class="hidden" style="width:100%"></audio>
+            <textarea id="v-text" rows="5" class="input" placeholder="Spoken transcript or explanation notes...">${escapeHtml(draft.answer || '')}</textarea>
+            <button id="v-sub" type="button" class="btn btn-primary">Submit Voice Explanation</button>
+          </div>`;
+        const txt = document.getElementById('v-text');
+        wireDraftAndTelemetry(txt, a.id, 'answer');
+        document.getElementById('v-rec').addEventListener('click', async () => {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            chunks = []; blob = null; rec = new MediaRecorder(stream);
+            rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+            rec.onstop = () => {
+              blob = new Blob(chunks, { type: 'audio/webm' });
+              const au = document.getElementById('v-audio');
+              au.src = URL.createObjectURL(blob); au.classList.remove('hidden');
+              stream.getTracks().forEach((t) => t.stop());
+            };
+            rec.start();
+            if (hasSR) {
+              const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+              sr = new SR(); sr.continuous = true; sr.interimResults = true;
+              sr.onresult = (ev) => {
+                let s = ''; for (let i = 0; i < ev.results.length; i++) s += ev.results[i][0].transcript + ' ';
+                txt.value = s.trim();
+              };
+              sr.start();
+            }
+            document.getElementById('v-rec').disabled = true;
+            document.getElementById('v-stop').disabled = false;
+            document.getElementById('v-st').textContent = 'Recording...';
+          } catch { toast('Mic unavailable; type your explanation below.', 'warning'); }
+        });
+        document.getElementById('v-stop').addEventListener('click', () => {
+          if (rec && rec.state !== 'inactive') rec.stop();
+          if (sr) try { sr.stop(); } catch {}
+          document.getElementById('v-rec').disabled = false;
+          document.getElementById('v-stop').disabled = true;
+          document.getElementById('v-st').textContent = 'Ready to preview & submit';
+        });
+        document.getElementById('v-sub').addEventListener('click', async () => {
+          if (!txt.value.trim() && !blob) return toast('Record audio or type notes first.', 'warning');
+          const fd = new FormData();
+          fd.append('transcript', txt.value.trim());
+          fd.append('telemetry', JSON.stringify(telemetry));
+          if (blob) fd.append('audio', blob, 'voice.webm');
+          const res = await api(`/api/assessments/${a.id}/submit`, { method: 'POST', body: fd, isFormData: true });
+          toast('Evaluated!', 'success');
+          location.href = `result.html?attempt=${res.attempt_id}`;
+        });
+      } else {
+        pane.innerHTML = `
+          <form id="pr-form" class="stack">
+            <div data-i18n="assess_project_prompt" class="banner banner-warn"></div>
+            <input id="pr-t" required class="input" placeholder="Project title" />
+            <textarea id="pr-d" rows="3" required class="input" placeholder="Architecture & problem solved..."></textarea>
+            <textarea id="pr-c" rows="2" required class="input" placeholder="Your personal contribution..."></textarea>
+            <input id="pr-r" type="url" required class="input" placeholder="https://github.com/username/repo" />
+            <input id="pr-f" type="file" accept=".png,.jpg,.jpeg,.pdf,.txt,.md" class="xs" />
+            <button type="submit" class="btn btn-primary">Submit Mini-Project</button>
+          </form>`;
+        document.getElementById('pr-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData();
+          fd.append('project_title', document.getElementById('pr-t').value.trim());
+          fd.append('description', document.getElementById('pr-d').value.trim());
+          fd.append('contribution', document.getElementById('pr-c').value.trim());
+          fd.append('answer', `${document.getElementById('pr-d').value} ${document.getElementById('pr-c').value}`);
+          fd.append('repo_url', document.getElementById('pr-r').value.trim());
+          fd.append('telemetry', JSON.stringify(telemetry));
+          const f = document.getElementById('pr-f').files?.[0];
+          if (f) fd.append('evidence', f);
+          const res = await api(`/api/assessments/${a.id}/submit`, { method: 'POST', body: fd, isFormData: true });
+          toast('Project evaluated!', 'success');
+          location.href = `result.html?attempt=${res.attempt_id}`;
+        });
+      }
+      applyI18n(lang, ws);
+    }
+
+    await renderShell({
+      active: 'assessments.html',
+      title: 'Assess',
+      onLangChange: () => {
+        renderGrid();
+        if (currentOpen) openWorkspace(currentOpen);
+      },
+    });
+    renderAdaptive();
+    renderGrid();
+    const qId = Number(new URLSearchParams(location.search).get('id'));
+    if (qId) openWorkspace(all.find((x) => x.id === qId));
+  </script>
+</body>
+</html>

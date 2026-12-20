@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recruiter & Institution View — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main class="main-pane stack-lg">
+      <div class="between">
+        <div>
+          <h1>Discover Talent & Review Queue</h1>
+          <p class="sm muted" style="margin-top:4px">Ranked strictly by proven ability & growth over time—zero college, marks, gender, or accent bias.</p>
+        </div>
+        <div class="row">
+          <button id="tab-disc" class="btn btn-sm btn-primary">Candidate Discovery</button>
+          <button id="tab-rev" class="btn btn-sm">Review & Moderation</button>
+        </div>
+      </div>
+
+      <section id="sec-disc" class="stack">
+        <div class="card grid-4" style="align-items:end">
+          <div><label class="xs" style="font-weight:700">Search Skill</label><input id="f-q" class="input" placeholder="Python, SQL, Debugging..." /></div>
+          <div><label class="xs" style="font-weight:700">Level</label><select id="f-lvl"><option value="">All Levels</option><option>Strong</option><option>Working</option><option>Beginner</option></select></div>
+          <label class="row xs" style="padding:8px;border:1px solid var(--border);border-radius:9px;cursor:pointer"><input id="f-blind" type="checkbox" checked style="width:auto" /><span><strong>Blind Review</strong> (Hide Names)</span></label>
+          <label class="row xs" style="padding:8px;border:1px solid var(--border);border-radius:9px;cursor:pointer"><input id="f-saved" type="checkbox" style="width:auto" /><span>Saved Only</span></label>
+        </div>
+        <div id="grid" class="grid-2"></div>
+      </section>
+
+      <section id="sec-rev" class="hidden stack-lg">
+        <div class="card stack" style="gap:10px"><h3>Anti-Cheating Review Queue (Non-Punitive)</h3><div id="fl-list" class="stack" style="gap:8px"></div></div>
+        <div class="card stack" style="gap:10px"><h3>Learner Appeals</h3><div id="ap-list" class="stack" style="gap:8px"></div></div>
+        <div class="card stack" style="gap:10px"><h3>Credential Revocation Control</h3><div id="cr-list" class="stack" style="gap:8px"></div></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="ev-modal" class="modal-bg hidden"><div id="ev-body" class="card stack" style="width:100%;max-width:520px"></div></div>
+
+  <script type="module">
+    import { api, escapeHtml, levelBadge, renderGrowthSvg, renderShell, requireRole, toast } from './js/core.js';
+    const user = await requireRole(['recruiter', 'admin']);
+    if (!user) throw new Error('auth');
+    await renderShell({ active: 'recruiter.html', title: 'Discover & Review' });
+
+    document.getElementById('tab-disc').addEventListener('click', () => {
+      document.getElementById('sec-disc').classList.remove('hidden');
+      document.getElementById('sec-rev').classList.add('hidden');
+      document.getElementById('tab-disc').className = 'btn btn-sm btn-primary';
+      document.getElementById('tab-rev').className = 'btn btn-sm';
+    });
+    document.getElementById('tab-rev').addEventListener('click', () => {
+      document.getElementById('sec-disc').classList.add('hidden');
+      document.getElementById('sec-rev').classList.remove('hidden');
+      document.getElementById('tab-rev').className = 'btn btn-sm btn-primary';
+      document.getElementById('tab-disc').className = 'btn btn-sm';
+      loadReview();
+    });
+
+    let cands = [];
+    async function loadCandidates() {
+      const qs = new URLSearchParams();
+      if (document.getElementById('f-q').value.trim()) qs.set('q', document.getElementById('f-q').value.trim());
+      if (document.getElementById('f-lvl').value) qs.set('level', document.getElementById('f-lvl').value);
+      if (document.getElementById('f-blind').checked) qs.set('blind', '1');
+      const d = await api(`/api/recruiter/candidates?${qs}`);
+      cands = d.candidates || [];
+      renderCands();
+    }
+
+    function renderCands() {
+      const savedOnly = document.getElementById('f-saved').checked;
+      const list = savedOnly ? cands.filter((c) => c.is_saved) : cands;
+      document.getElementById('grid').innerHTML = list.map((c) => `
+        <article class="card stack" style="gap:12px">
+          <div class="between">
+            <div><h3>${escapeHtml(c.display_name)}</h3><div class="xs muted">${escapeHtml(c.target_role)} • ${c.credentials_count} Signed Credential(s)</div></div>
+            <div style="text-align:right"><div style="font-size:1.5rem;font-weight:900;color:var(--primary)">${c.overall_score}</div><div class="xs muted">Ability</div></div>
+          </div>
+          <div class="row">${c.skills.map((s) => `<span class="${levelBadge(s.level)}">${escapeHtml(s.name)}: ${s.score}</span>`).join('')}</div>
+          <div>
+            <div class="xs muted" style="margin-bottom:4px">Growth Over Time</div>
+            ${renderGrowthSvg((c.growth_history || []).map((g) => ({ score: g.score, label: String(g.recorded_at).slice(5, 10) })), 110)}
+          </div>
+          <div class="between">
+            <div class="row">
+              <a href="portfolio.html?user=${c.id}" class="btn btn-sm btn-primary">Portable Proof</a>
+              <button data-ev="${c.id}" class="btn btn-sm">Evidence</button>
+            </div>
+            ${user.role === 'recruiter' ? `<button data-sv="${c.id}" data-on="${c.is_saved ? '1' : '0'}" class="btn btn-sm">${c.is_saved ? '★ Saved' : '☆ Save'}</button>` : ''}
+          </div>
+        </article>`).join('') || '<div class="card xs muted">No matching shared candidates.</div>';
+
+      document.querySelectorAll('[data-sv]').forEach((b) => b.addEventListener('click', async () => {
+        const on = b.getAttribute('data-on') === '1';
+        await api(`/api/recruiter/saved/${b.getAttribute('data-sv')}`, { method: on ? 'DELETE' : 'POST' });
+        toast(on ? 'Removed.' : 'Saved!', 'success'); loadCandidates();
+      }));
+
+      document.querySelectorAll('[data-ev]').forEach((b) => b.addEventListener('click', async () => {
+        const d = await api(`/api/recruiter/candidates/${b.getAttribute('data-ev')}`);
+        const m = document.getElementById('ev-modal');
+        const blinded = document.getElementById('f-blind').checked;
+        document.getElementById('ev-body').innerHTML = `
+          <div class="between"><h3>${blinded ? 'Blinded Candidate' : escapeHtml(d.candidate.display_name)} — Evidence</h3><button id="ev-x" class="btn btn-sm">✕</button></div>
+          <div class="stack" style="gap:6px"><strong class="xs muted">ASSESSMENTS</strong>${d.evidence.map((e) => `<div class="between xs" style="padding:8px;border:1px solid var(--border);border-radius:8px"><span>${escapeHtml(e.assessment_title)}</span><strong>${e.overall_score}/100 (${escapeHtml(e.skill_level)})</strong></div>`).join('') || '<span class="xs muted">None</span>'}</div>
+          <div class="stack" style="gap:6px"><strong class="xs muted">CREDENTIALS</strong>${d.credentials.map((c) => `<div class="between xs" style="padding:8px;border:1px solid var(--border);border-radius:8px"><span>${escapeHtml(c.skill_name)} (${escapeHtml(c.skill_level)})</span><a href="verify.html?id=${encodeURIComponent(c.credential_id)}" style="color:var(--primary);font-weight:700">Verify ↗</a></div>`).join('') || '<span class="xs muted">None</span>'}</div>`;
+        m.classList.remove('hidden');
+        document.getElementById('ev-x').addEventListener('click', () => m.classList.add('hidden'));
+      }));
+    }
+
+    async function loadReview() {
+      const q = await api('/api/review/queue');
+      document.getElementById('fl-list').innerHTML = q.flagged.map((f) => `
+        <div class="between banner banner-warn">
+          <div><strong>${escapeHtml(f.assessment_title)}</strong> — ${escapeHtml(f.learner_name)} (${f.overall_score}/100)<div class="xs">${escapeHtml(f.flag_reason)}</div></div>
+          <div class="row"><button data-fl="${f.id}" data-d="approve" class="btn btn-sm btn-success">Approve</button><button data-fl="${f.id}" data-d="reassess" class="btn btn-sm">Reassess</button></div>
+        </div>`).join('') || '<p class="xs muted">No flagged submissions.</p>';
+      document.querySelectorAll('[data-fl]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/api/review/flagged/${b.getAttribute('data-fl')}`, { method: 'PATCH', body: { decision: b.getAttribute('data-d') } });
+        toast('Reviewed.', 'success'); loadReview();
+      }));
+
+      document.getElementById('ap-list').innerHTML = q.appeals.map((a) => `
+        <div class="between banner"><div><strong>${escapeHtml(a.assessment_title)}</strong> — ${escapeHtml(a.learner_name)}<div class="xs">${escapeHtml(a.reason)} (${escapeHtml(a.status)})</div></div></div>`).join('') || '<p class="xs muted">No appeals.</p>';
+
+      document.getElementById('cr-list').innerHTML = q.credentials.map((c) => `
+        <div class="between" style="padding:8px;border:1px solid var(--border);border-radius:8px">
+          <div class="xs"><strong class="mono">${escapeHtml(c.credential_id)}</strong> • ${escapeHtml(c.skill_name)} • ${escapeHtml(c.learner_name)} • ${c.is_revoked ? '<strong style="color:var(--rose)">REVOKED</strong>' : '<strong style="color:var(--emerald)">VALID</strong>'}</div>
+          <button data-cr="${escapeHtml(c.credential_id)}" class="btn btn-sm">${c.is_revoked ? 'Reinstate' : 'Revoke'}</button>
+        </div>`).join('');
+      document.querySelectorAll('[data-cr]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/api/review/credentials/${encodeURIComponent(b.getAttribute('data-cr'))}/toggle`, { method: 'POST', body: {} });
+        toast('Credential status updated.', 'info'); loadReview();
+      }));
+    }
+
+    ['f-q', 'f-lvl', 'f-blind'].forEach((id) => document.getElementById(id).addEventListener('input', loadCandidates));
+    document.getElementById('f-saved').addEventListener('change', renderCands);
+    loadCandidates();
+  </script>
+</body>
+</html>

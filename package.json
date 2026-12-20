@@ -1,0 +1,11 @@
+{
+  "name": "proofcraft",
+  "version": "1.0.0",
+  "description": "ProofCraft — The Unproven Talent (CodeBharat 2026 Problem Statement #3)",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/api.test.mjs"
+  }
+}

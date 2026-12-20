@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Evaluation Result — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <div class="shell-body">
+    <div id="sp-sidebar"></div>
+    <main id="out" class="main-pane stack-lg"></main>
+  </div>
+
+  <div id="ap-modal" class="modal-bg hidden">
+    <form id="ap-form" class="card stack" style="width:100%;max-width:420px">
+      <h2>Request Human Review / Appeal</h2>
+      <textarea id="ap-reason" rows="4" required class="input" placeholder="Explain what should be reviewed..."></textarea>
+      <div class="row" style="justify-content:flex-end">
+        <button id="ap-x" type="button" class="btn btn-sm">Cancel</button>
+        <button type="submit" class="btn btn-sm btn-primary">Submit Appeal</button>
+      </div>
+    </form>
+  </div>
+
+  <script type="module">
+    import { api, escapeHtml, formatDate, levelBadge, renderShell, requireRole, toast } from './js/core.js';
+    const user = await requireRole(['learner', 'recruiter', 'admin']);
+    if (!user) throw new Error('auth');
+    await renderShell({ active: 'assessments.html', title: 'Explainable Result' });
+
+    const id = new URLSearchParams(location.search).get('attempt') || 'latest';
+    const d = await api(`/api/attempts/${encodeURIComponent(id)}`);
+    const c = d.criteria || {};
+    const th = d.thresholds;
+    const metric = (l, v) => v == null ? '' : `<div class="card" style="padding:12px"><div class="xs muted">${l}</div><div style="font-size:1.3rem;font-weight:800">${v}<span class="xs muted">/100</span></div></div>`;
+
+    document.getElementById('out').innerHTML = `
+      <div class="card stack">
+        <div class="between" style="border-bottom:1px solid var(--border);padding-bottom:14px">
+          <div>
+            <div class="xs muted">Submission #${d.id} • Attempt ${d.attempt_number} • ${formatDate(d.created_at)}</div>
+            <h1 style="margin-top:4px">${escapeHtml(d.assessment_title)}</h1>
+            <div class="xs muted" style="margin-top:4px">Skill: <strong>${escapeHtml(d.skill_name)}</strong></div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:2rem;font-weight:900;color:var(--primary)">${d.overall_score}<span class="sm muted">/100</span></div>
+            <span class="${levelBadge(d.skill_level)}">${escapeHtml(d.skill_level)}</span>
+          </div>
+        </div>
+
+        <div class="banner banner-warn between">
+          <span><strong>Mode:</strong> ${escapeHtml(d.verification_status)}</span>
+          <span>Beginner 0–${th.beginner.max} • Working ${th.working.min}–${th.working.max} • Strong ${th.strong.min}–100</span>
+        </div>
+
+        ${d.flagged ? `<div class="banner banner-info"><strong>Non-Punitive Anti-Cheating Review:</strong> Flagged for human verification (${escapeHtml(d.flag_reason)}). Your score is never auto-disqualified without review.</div>` : ''}
+
+        <div class="banner banner-ok"><strong>Bias & Fairness Check:</strong> College name, marks, caste, gender, and spoken accent/fluency are strictly excluded from this score.</div>
+
+        <div class="grid-4">
+          ${metric('Correctness', c.correctness)}
+          ${metric('Reasoning', c.logical_reasoning)}
+          ${metric('Code Quality', c.code_quality)}
+          ${metric('Explanation', c.explanation_quality)}
+        </div>
+      </div>
+
+      <div class="card stack">
+        <h2>Why You Received This Score (Rubric Breakdown)</h2>
+        <table>
+          <thead><tr><th>Criterion</th><th>Result</th><th>Weight</th><th>Notes</th></tr></thead>
+          <tbody>${(d.rubric_breakdown || []).map((r) => `<tr><td><strong>${escapeHtml(r.criterion)}</strong></td><td class="mono">${escapeHtml(r.score)}</td><td class="muted">${escapeHtml(r.weight)}</td><td class="muted">${escapeHtml(r.notes)}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+
+      <div class="grid-3">
+        <div class="card stack" style="gap:6px"><h3 style="color:var(--emerald)">Strengths</h3>${(d.strengths || []).map((s) => `<div class="xs muted">✓ ${escapeHtml(s)}</div>`).join('')}</div>
+        <div class="card stack" style="gap:6px"><h3 style="color:var(--amber)">To Improve</h3>${(d.weaknesses || []).map((w) => `<div class="xs muted">• ${escapeHtml(w)}</div>`).join('') || '<div class="xs muted">None flagged.</div>'}</div>
+        <div class="card stack" style="gap:8px">
+          <h3 style="color:var(--primary)">Next Steps</h3>
+          <p class="xs muted">${escapeHtml(d.feedback)}</p>
+          <div class="row xs" style="font-weight:700">
+            <a href="roadmap.html" style="color:var(--primary)">Gap & Roadmap</a> •
+            <a href="portfolio.html" style="color:var(--emerald)">Portable Proof</a>
+            ${user.role === 'learner' ? `• <button id="open-ap" type="button" class="btn btn-sm">Appeal</button>` : ''}
+          </div>
+        </div>
+      </div>`;
+
+    const m = document.getElementById('ap-modal');
+    document.getElementById('open-ap')?.addEventListener('click', () => m.classList.remove('hidden'));
+    document.getElementById('ap-x').addEventListener('click', () => m.classList.add('hidden'));
+    document.getElementById('ap-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('/api/appeals', { method: 'POST', body: { submission_id: d.id, reason: document.getElementById('ap-reason').value.trim() } });
+      m.classList.add('hidden');
+      toast('Appeal submitted for review!', 'success');
+    });
+  </script>
+</body>
+</html>

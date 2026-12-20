@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Onboarding — ProofCraft</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="sp-header"></div>
+  <main class="container" style="max-width:720px;padding:28px 16px">
+    <div class="card stack">
+      <div>
+        <span data-i18n="onboarding_badge" class="pill pill-working"></span>
+        <h1 data-i18n="onboarding_title" style="margin-top:8px"></h1>
+        <p data-i18n="onboarding_subtitle" class="sm muted" style="margin-top:4px"></p>
+      </div>
+      <div data-i18n="onboarding_fairness" class="banner banner-ok"></div>
+      <form id="ob-form" class="stack" style="gap:14px">
+        <div class="grid-2">
+          <div><label data-i18n="onboarding_display_name" class="xs" style="font-weight:700"></label><input id="display_name" class="input" required /></div>
+          <div>
+            <label data-i18n="onboarding_education" class="xs" style="font-weight:700"></label>
+            <select id="education_level"><option value="">Skip</option><option>Polytechnic / Diploma</option><option>Undergraduate</option><option>Graduate</option><option>Self-Taught</option><option>Career Switcher</option></select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div><label data-i18n="onboarding_role" class="xs" style="font-weight:700"></label><select id="interested_role_id"></select></div>
+          <div><label data-i18n="onboarding_pref_lang" class="xs" style="font-weight:700"></label><select id="preferred_language"><option value="en">English</option><option value="kn">ಕನ್ನಡ (Kannada)</option></select></div>
+        </div>
+        <div><label data-i18n="onboarding_skills" class="xs" style="font-weight:700"></label><input id="self_skills" class="input" placeholder="e.g., Git, HTML/CSS, Linux" /></div>
+        <div><label data-i18n="onboarding_goals" class="xs" style="font-weight:700"></label><textarea id="goals" rows="3" class="input"></textarea></div>
+        <div class="between" style="padding-top:8px;border-top:1px solid var(--border)">
+          <button type="button" id="skip-btn" data-i18n="onboarding_skip" class="btn"></button>
+          <button type="submit" data-i18n="onboarding_save" class="btn btn-primary"></button>
+        </div>
+      </form>
+    </div>
+  </main>
+  <script type="module">
+    import { api, applyI18n, escapeHtml, getLang, renderShell, requireRole, setUser, toast } from './js/core.js';
+    const user = await requireRole(['learner']);
+    if (!user) throw new Error('auth');
+    await renderShell({ title: 'Onboarding', onLangChange: (l) => { document.getElementById('preferred_language').value = l; } });
+
+    const prof = await api('/api/learner/profile');
+    const roleSel = document.getElementById('interested_role_id');
+    roleSel.innerHTML = (prof.roles || []).map((r) => `<option value="${r.id}">${escapeHtml(r.title)}</option>`).join('');
+    const u = prof.user;
+    document.getElementById('display_name').value = u.display_name || '';
+    document.getElementById('education_level').value = u.education_level || '';
+    if (u.interested_role_id) roleSel.value = String(u.interested_role_id);
+    document.getElementById('self_skills').value = (u.self_declared_skills || []).join(', ');
+    document.getElementById('goals').value = u.learning_goals || '';
+    const langSel = document.getElementById('preferred_language');
+    langSel.value = u.preferred_language || getLang();
+    applyI18n(langSel.value);
+    langSel.addEventListener('change', () => applyI18n(langSel.value));
+
+    async function save(skip) {
+      const res = await api('/api/learner/profile', {
+        method: 'PATCH',
+        body: {
+          display_name: document.getElementById('display_name').value.trim() || u.full_name,
+          education_level: skip ? '' : document.getElementById('education_level').value,
+          interested_role_id: Number(roleSel.value) || 1,
+          preferred_language: langSel.value,
+          self_declared_skills: skip ? [] : document.getElementById('self_skills').value.split(',').map((s) => s.trim()).filter(Boolean),
+          learning_goals: skip ? '' : document.getElementById('goals').value.trim(),
+          onboarding_completed: true,
+        },
+      });
+      setUser(res.user);
+      toast('Saved!', 'success');
+      location.href = 'dashboard.html';
+    }
+    document.getElementById('ob-form').addEventListener('submit', (e) => { e.preventDefault(); save(false); });
+    document.getElementById('skip-btn').addEventListener('click', () => save(true));
+  </script>
+</body>
+</html>
