@@ -1,122 +1,56 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { getStoredUser } from './services/authService';
+import { getLang, setLang } from './services/craftService';
 
-function App() {
-  const [count, setCount] = useState(0)
+import Home from './pages/Home';
+import Login from './pages/Login';
+import Register from './pages/Register';
+import Onboarding from './pages/Onboarding';
+import Dashboard from './pages/Dashboard';
+import Assess from './pages/Assess';
+import Result from './pages/Result';
+import GapRoadmap from './pages/GapRoadmap';
+import PortableProof from './pages/PortableProof';
+import ResumeGitHub from './pages/ResumeGitHub';
+import Recruiter from './pages/Recruiter';
+import Verify from './pages/Verify';
+import Settings from './pages/Settings';
 
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+function Protected({ roles, children }) {
+  const user = getStoredUser();
+  if (!user) return <Navigate to="/login" replace />;
+  if (roles && !roles.includes(user.role)) {
+    return <Navigate to={user.role === 'recruiter' ? '/recruiter' : '/dashboard'} replace />;
+  }
+  return children;
 }
 
-export default App
+export default function App() {
+  const [lang, setAppLang] = useState(() => getStoredUser()?.preferredLanguage || getLang());
+
+  const handleLang = (next) => {
+    setAppLang(setLang(next));
+  };
+
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/" element={<Home lang={lang} onLangChange={handleLang} />} />
+        <Route path="/login" element={<Login lang={lang} onLangChange={handleLang} />} />
+        <Route path="/register" element={<Register lang={lang} onLangChange={handleLang} />} />
+        <Route path="/verify" element={<Verify lang={lang} onLangChange={handleLang} />} />
+        <Route path="/onboarding" element={<Protected roles={['learner']}><Onboarding lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/dashboard" element={<Protected roles={['learner']}><Dashboard lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/assess" element={<Protected roles={['learner']}><Assess lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/trust" element={<Protected roles={['learner']}><ResumeGitHub lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/result" element={<Protected roles={['learner', 'recruiter']}><Result lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/roadmap" element={<Protected roles={['learner']}><GapRoadmap lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/proof" element={<Protected roles={['learner', 'recruiter']}><PortableProof lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/recruiter" element={<Protected roles={['recruiter']}><Recruiter lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="/settings" element={<Protected><Settings lang={lang} onLangChange={handleLang} /></Protected>} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
